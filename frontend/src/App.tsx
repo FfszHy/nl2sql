@@ -10,20 +10,14 @@ type Message = {
   rows?: any[][];
   columns?: string[];
   explanation?: string;
-  retrieval?: {
-    enabled?: boolean;
-    selected_tables?: string[];
-    scores?: Array<{ table_name: string; score: number; raw_score?: number }>;
-    fallback_mode?: string;
-    top_k?: number;
-    score_threshold?: number;
-  };
+  schemaTables?: string[];
   chartConfig?: unknown;
   chartError?: string;
   echartsCode?: string;
   error?: string;
   errorCode?: number;
   httpStatus?: number;
+  clarification?: { question: string; dataSourceId: string };
   isLoading?: boolean;
 };
 
@@ -69,19 +63,10 @@ type SemanticTableConfig = {
   columns: SemanticColumnConfig[];
 };
 
-type SemanticIndexStatus = {
-  vectorized: boolean;
-  indexed_tables: number;
-  updated_at: string | null;
-};
-
 type SemanticBootstrapResult = {
   auto_configured?: boolean;
   saved_table_count?: number;
   saved_field_count?: number;
-  vectorized?: boolean;
-  indexed_tables?: number;
-  updated_at?: string | null;
   warning?: string | null;
 };
 
@@ -125,7 +110,14 @@ const loadConversationsFromStorage = (): Conversation[] => {
         if (!item || typeof item !== 'object') return null;
         if (typeof item.id !== 'string') return null;
         const title = typeof item.title === 'string' && item.title.trim() ? item.title : '新对话';
-        const messages = Array.isArray(item.messages) ? item.messages : [];
+        const messages = Array.isArray(item.messages)
+          ? item.messages.map((message: Message & { retrieval?: { selected_tables?: string[] } }) => {
+              if (!message?.schemaTables && Array.isArray(message?.retrieval?.selected_tables)) {
+                return { ...message, schemaTables: message.retrieval.selected_tables };
+              }
+              return message;
+            })
+          : [];
         const updatedAt = typeof item.updatedAt === 'number' ? item.updatedAt : Date.now();
         return { id: item.id, title, messages, updatedAt } as Conversation;
       })
@@ -175,9 +167,6 @@ function App() {
   const [semanticStatus, setSemanticStatus] = useState('');
   const [isSemanticLoading, setIsSemanticLoading] = useState(false);
   const [isSemanticSaving, setIsSemanticSaving] = useState(false);
-  const [isSemanticVectorizing, setIsSemanticVectorizing] = useState(false);
-  const [isSemanticIndexStatusLoading, setIsSemanticIndexStatusLoading] = useState(false);
-  const [semanticIndexStatus, setSemanticIndexStatus] = useState<SemanticIndexStatus | null>(null);
   const [registeredDataSources, setRegisteredDataSources] = useState<RegisteredDataSource[]>(() => {
     const raw = localStorage.getItem('registered_data_sources');
     if (!raw) return [];
@@ -194,6 +183,10 @@ function App() {
   const pendingConversationFocusRef = useRef(false);
   const activeConversation = conversations.find((item) => item.id === activeConversationId) || null;
   const messages = activeConversation?.messages || [];
+  const lastMessage = messages[messages.length - 1];
+  const clarification = lastMessage?.clarification?.dataSourceId === dataSourceId.trim()
+    ? lastMessage.clarification
+    : undefined;
   const selectedSemanticTableDetail =
     semanticTables.find((item) => item.table_name === selectedSemanticTable) || null;
 
@@ -360,33 +353,6 @@ function App() {
     return { tables: tableConfigs, fields };
   };
 
-  const loadSemanticIndexStatus = async (targetDataSourceId?: string) => {
-    const currentDataSourceId = (targetDataSourceId ?? dataSourceId).trim();
-    if (!currentDataSourceId) {
-      setSemanticIndexStatus(null);
-      return;
-    }
-    setIsSemanticIndexStatusLoading(true);
-    try {
-      const data = await requestJson(`/datasources/${currentDataSourceId}/semantic-index/status`, {
-        method: 'GET'
-      });
-      if (data.code === 0 && data.data) {
-        setSemanticIndexStatus({
-          vectorized: Boolean(data.data.vectorized),
-          indexed_tables: Number(data.data.indexed_tables || 0),
-          updated_at: data.data.updated_at || null
-        });
-      } else {
-        setSemanticIndexStatus(null);
-      }
-    } catch {
-      setSemanticIndexStatus(null);
-    } finally {
-      setIsSemanticIndexStatusLoading(false);
-    }
-  };
-
   const loadSemanticConfigSchema = async () => {
     if (!dataSourceId.trim()) {
       alert('请先选择数据源后再配置语义字段');
@@ -412,7 +378,7 @@ function App() {
       }
       setSemanticStatus(
         data?.data?.all_configured
-          ? '当前数据源表/字段语义配置已完整，可直接向量化。'
+          ? '所有表和字段均已配置。'
           : `仍有 ${data?.data?.missing_table_count || 0} 张表注释、${data?.data?.missing_field_count || 0} 个字段待配置。`
       );
     } catch (error) {
@@ -483,15 +449,7 @@ function App() {
       if (data.code === 0) {
         const savedTableCount = data?.data?.saved_table_count || 0;
         const savedFieldCount = data?.data?.saved_field_count || 0;
-        const reindexed = Boolean(data?.data?.reindexed);
-        const indexedTables = Number(data?.data?.indexed_tables || 0);
-        const reindexError = data?.data?.reindex_error;
-        alert(
-          reindexed
-            ? `语义配置已保存并自动重建向量（表数: ${savedTableCount}，字段数: ${savedFieldCount}，索引表: ${indexedTables}）`
-            : `语义配置已保存，但自动重建向量失败：${reindexError || '未知错误'}`
-        );
-        await loadSemanticIndexStatus();
+        alert(`已保存 ${savedTableCount} 张表和 ${savedFieldCount} 个字段的业务说明。`);
         setShowSemanticModal(false);
         setSemanticStatus('');
       } else {
@@ -505,32 +463,6 @@ function App() {
     }
   };
 
-  const runSemanticVectorization = async () => {
-    if (!dataSourceId.trim()) {
-      alert('请先选择数据源');
-      return;
-    }
-    setIsSemanticVectorizing(true);
-    setSemanticStatus('');
-    try {
-      const data = await requestJson(`/datasources/${dataSourceId.trim()}/semantic-index/refresh`, {
-        method: 'POST'
-      });
-      if (data.code === 0) {
-        setSemanticStatus(`向量化完成，索引表数量: ${data?.data?.indexed_tables || 0}`);
-      } else {
-        setSemanticStatus(data.message || '向量化失败');
-      }
-      await loadSemanticConfigSchema();
-      await loadSemanticIndexStatus();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setSemanticStatus(`向量化失败: ${message}`);
-    } finally {
-      setIsSemanticVectorizing(false);
-    }
-  };
-
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -538,15 +470,6 @@ function App() {
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
-
-  useEffect(() => {
-    if (!showSettings) return;
-    if (!dataSourceId.trim()) {
-      setSemanticIndexStatus(null);
-      return;
-    }
-    loadSemanticIndexStatus();
-  }, [showSettings, dataSourceId]);
 
   const deleteSelectedDataSource = () => {
     if (!dataSourceId) {
@@ -621,8 +544,8 @@ function App() {
         localStorage.setItem('db_password', '');
         localStorage.setItem('db_name', '');
         const bootstrapMessage = bootstrap.auto_configured
-          ? `已自动初始化语义并向量化（索引表 ${bootstrap.indexed_tables || 0}）`
-          : `自动初始化未完成：${bootstrap.warning || '未知错误，可在设置中手动重试向量化'}`;
+          ? `已为 ${bootstrap.saved_table_count || 0} 张表和 ${bootstrap.saved_field_count || 0} 个字段初始化业务说明。`
+          : `业务说明初始化未完成。${bootstrap.warning || '请检查数据源连接。'}`;
         alert(`数据源注册成功！ID: ${newId}\n${bootstrapMessage}`);
         setShowSettings(false);
       } else {
@@ -646,10 +569,13 @@ function App() {
     }
 
     const userMessage = input.trim();
+    const sourceId = dataSourceId.trim();
+    const question = clarification ? `${clarification.question}\n补充条件：${userMessage}` : userMessage;
+    const replyIndex = messages.length + 1;
     setInput('');
     updateActiveConversationMessages(
       (prev) => [...prev, { role: 'user', content: userMessage }, { role: 'assistant', content: '', isLoading: true }],
-      buildConversationTitle(userMessage)
+      clarification ? undefined : buildConversationTitle(userMessage)
     );
 
     try {
@@ -657,8 +583,8 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
-          question: userMessage,
-          data_source_id: dataSourceId.trim(),
+          question,
+          data_source_id: sourceId,
           options: {
             max_rows: 200,
             retry_on_error: true,
@@ -668,48 +594,40 @@ function App() {
         })
       });
       
+      if (data.code !== 0) {
+        throw new ApiRequestError(data.message || '查询失败', data.error_type || 'query_error', data.code);
+      }
       updateActiveConversationMessages((prev) => {
+        if (!prev[replyIndex]?.isLoading) return prev;
         const newMessages = [...prev];
-        const lastIndex = newMessages.length - 1;
-        if (lastIndex < 0) return prev;
-        
-        if (data.code === 0) {
-          newMessages[lastIndex] = {
-            role: 'assistant',
-            content: data.data.response || '查询成功',
-            sql: data.data.sql,
-            rows: data.data.rows,
-            columns: data.data.columns,
-            explanation: data.data.explanation,
-            retrieval: data.data.retrieval,
-            chartConfig: data.data.chart_config,
-            chartError: data.data.chart_error,
-            isLoading: false
-          };
-        } else {
-          newMessages[lastIndex] = {
-            role: 'assistant',
-            content: data.message || '查询失败',
-            error: data.error_type || 'query_error',
-            errorCode: data.code,
-            isLoading: false
-          };
-        }
+        newMessages[replyIndex] = {
+          role: 'assistant',
+          content: data.data.response || '查询成功',
+          sql: data.data.sql,
+          rows: data.data.rows,
+          columns: data.data.columns,
+          explanation: data.data.explanation,
+          schemaTables: data.data.schema_disclosure?.selected_tables,
+          chartConfig: data.data.chart_config,
+          chartError: data.data.chart_error
+        };
         return newMessages;
       });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const requestError = error instanceof ApiRequestError ? error : null;
       updateActiveConversationMessages((prev) => {
+        if (!prev[replyIndex]?.isLoading) return prev;
         const newMessages = [...prev];
-        if (!newMessages.length) return prev;
-        newMessages[newMessages.length - 1] = {
+        newMessages[replyIndex] = {
           role: 'assistant',
           content: errorMessage || '查询失败，请稍后重试。',
           error: requestError?.errorType || 'request_error',
           errorCode: requestError?.code,
           httpStatus: requestError?.httpStatus,
-          isLoading: false
+          clarification: requestError?.errorType === 'schema_disclosure_clarification'
+            ? { question, dataSourceId: sourceId }
+            : undefined
         };
         return newMessages;
       });
@@ -852,19 +770,6 @@ function App() {
                   )}
                 </select>
                 <div className="mt-2 flex gap-2">
-                  <div className="flex-1 text-xs rounded border px-2 py-2 bg-gray-50 text-gray-600 border-gray-200">
-                    {!dataSourceId
-                      ? '向量化状态：请选择数据源'
-                      : isSemanticIndexStatusLoading
-                        ? '向量化状态：加载中...'
-                        : semanticIndexStatus?.vectorized
-                          ? `向量化状态：已向量化（索引表 ${semanticIndexStatus.indexed_tables}${
-                              semanticIndexStatus.updated_at ? `，更新时间 ${semanticIndexStatus.updated_at}` : ''
-                            }）`
-                          : '向量化状态：未向量化'}
-                  </div>
-                </div>
-                <div className="mt-2 flex gap-2">
                   <button
                     type="button"
                     onClick={openSemanticConfigPanel}
@@ -876,22 +781,6 @@ function App() {
                     }`}
                   >
                     {isSemanticLoading ? '加载中...' : '配置语义'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={runSemanticVectorization}
-                    disabled={!dataSourceId || isSemanticVectorizing}
-                    className={`flex-1 text-sm rounded py-2 transition ${
-                      !dataSourceId || isSemanticVectorizing
-                        ? 'bg-gray-300 text-white cursor-not-allowed'
-                        : 'bg-indigo-500 text-white hover:bg-indigo-600'
-                    }`}
-                  >
-                    {isSemanticVectorizing
-                      ? '向量化中...'
-                      : semanticIndexStatus?.vectorized
-                        ? '重新向量化'
-                        : '向量化'}
                   </button>
                 </div>
               </div>
@@ -1124,7 +1013,7 @@ function App() {
             </svg>
             <span>新对话</span>
           </button>
-          <button onClick={() => setShowSettings(!showSettings)} className="text-gray-500 hover:text-gray-700">
+          <button aria-label="设置" onClick={() => setShowSettings(!showSettings)} className="text-gray-500 hover:text-gray-700">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -1191,7 +1080,12 @@ function App() {
                       </div>
                     ) : (
                       <div className="space-y-4 text-sm">
-                        {msg.error ? (
+                        {msg.clarification ? (
+                          <div role="status" className="whitespace-pre-wrap leading-relaxed">
+                            <strong className="block mb-1">请补充查询条件</strong>
+                            {msg.content}
+                          </div>
+                        ) : msg.error ? (
                           <div role="alert" className="text-red-500 bg-red-50 p-3 rounded-md text-xs border border-red-100">
                             <strong>查询失败</strong>
                             <div className="whitespace-pre-wrap leading-relaxed mt-1">{msg.content}</div>
@@ -1220,28 +1114,9 @@ function App() {
                           </div>
                         )}
 
-                        {msg.retrieval && (
-                          <div className="bg-blue-50 border border-blue-200 rounded-md p-3 text-xs text-blue-900 space-y-1">
-                            <div>
-                              检索模式: {msg.retrieval.fallback_mode || 'unknown'}
-                              {typeof msg.retrieval.top_k === 'number' ? ` | top_k=${msg.retrieval.top_k}` : ''}
-                              {typeof msg.retrieval.score_threshold === 'number'
-                                ? ` | threshold=${msg.retrieval.score_threshold}`
-                                : ''}
-                            </div>
-                            <div>
-                              命中表: {(msg.retrieval.selected_tables || []).join(', ') || '无'}
-                            </div>
-                            {!!msg.retrieval.scores?.length && (
-                              <div className="space-y-1">
-                                {(msg.retrieval.scores || []).map((item, idx) => (
-                                  <div key={`${item.table_name}-${idx}`}>
-                                    {item.table_name}: score={item.score}
-                                    {typeof item.raw_score === 'number' ? `, raw=${item.raw_score}` : ''}
-                                  </div>
-                                ))}
-                              </div>
-                            )}
+                        {!!msg.schemaTables?.length && (
+                          <div className="break-words text-xs text-gray-600">
+                            参考表：{msg.schemaTables.join('、')}
                           </div>
                         )}
 
@@ -1339,7 +1214,7 @@ function App() {
                       handleSubmit(e);
                     }
                   }}
-                  placeholder="有问题，尽管问... (Shift + Enter 换行)"
+                  placeholder={clarification ? '补充本次查询的条件…' : '有问题，尽管问... (Shift + Enter 换行)'}
                   className="flex-1 bg-transparent border-none outline-none py-1 text-gray-800 text-sm resize-none max-h-32 min-h-[24px] overflow-y-auto"
                   rows={1}
                 />

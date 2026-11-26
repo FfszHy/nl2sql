@@ -36,7 +36,7 @@ class BusinessQueryTests(unittest.TestCase):
         with (
             patch.object(query_service, "_resolve_datasource", return_value=(self.datasource, self.schema, None)),
             patch.object(query_service, "_prepare_business_query", return_value=(self.schema, self.rewrite)),
-            patch.object(query_service, "_build_retrieved_schema_context", return_value=("schema", None)) as retrieve,
+            patch.object(query_service, "build_schema_disclosure", wraps=query_service.build_schema_disclosure) as disclose,
             patch.object(query_service, "generate_sql", side_effect=[(bad_sql, {}), (good_sql, {})]) as generate,
             patch.object(query_service, "validate_business_sql", side_effect=[failure, None]) as validate,
             patch.object(query_service, "execute_select_sql", return_value=(["sales_channel"], [["web"]], 1)) as execute,
@@ -52,7 +52,8 @@ class BusinessQueryTests(unittest.TestCase):
             self.assertIs(call.kwargs["business_rewrite"], self.rewrite)
         self.assertTrue(generate.call_args_list[1].kwargs["error_feedback"].startswith(failure.message))
         self.assertIn(bad_sql, generate.call_args_list[1].kwargs["error_feedback"])
-        self.assertEqual(retrieve.call_args.kwargs["question"], self.rewrite["rewritten_question"])
+        self.assertEqual(disclose.call_args.kwargs["question"], self.question)
+        self.assertEqual(result["schema_disclosure"]["selected_tables"], ["ticket_orders"])
         self.assertEqual(respond.call_args.kwargs["question"], self.question)
         self.assertIs(respond.call_args.kwargs["business_rewrite"], self.rewrite)
         self.assertEqual(result["business_rewrite"], self.rewrite)
@@ -65,7 +66,6 @@ class BusinessQueryTests(unittest.TestCase):
         with (
             patch.object(query_service, "_resolve_datasource", return_value=(self.datasource, self.schema, None)),
             patch.object(query_service, "_prepare_business_query", return_value=(self.schema, self.rewrite)),
-            patch.object(query_service, "_build_retrieved_schema_context", return_value=("schema", None)),
             patch.object(query_service, "generate_sql", return_value=("SELECT customer_id FROM ticket_orders", {})),
             patch.object(query_service, "validate_business_sql", side_effect=AppError(1027, "人数口径不符", "business_semantic_error", 422)),
             patch.object(query_service, "execute_select_sql") as execute,
@@ -80,7 +80,6 @@ class BusinessQueryTests(unittest.TestCase):
         with (
             patch.object(query_service, "_resolve_datasource", return_value=(self.datasource, self.schema, None)),
             patch.object(query_service, "_prepare_business_query", return_value=(self.schema, self.rewrite)),
-            patch.object(query_service, "_build_retrieved_schema_context", return_value=("schema", None)),
             patch.object(query_service, "generate_sql", side_effect=[
                 ("SELECT sales_channel FROM ticket_orders WHERE sales_channel='网站'", {}),
                 ("SELECT sales_channel FROM ticket_orders WHERE sales_channel='web'", {}),
@@ -104,14 +103,12 @@ class BusinessQueryTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 2006)
         prepare.assert_not_called()
 
-    def test_required_business_tables_survive_top_k_retrieval(self):
-        schema = [{"table_name": name, "columns": []} for name in ("movies", "ticket_orders")]
-        with patch.object(query_service, "retrieve_relevant_tables", return_value={"selected_tables": ["movies"]}):
-            context, meta = query_service._build_retrieved_schema_context(
-                "test-id", "question", schema, required_tables=["ticket_orders"],
-            )
+    def test_configured_query_does_not_send_unrelated_tables_to_model(self):
+        schema = [*self.schema, {"table_name": "movies", "columns": [{"name": "title"}]}]
+        context, meta = query_service.build_schema_disclosure(self.question, schema, self.rewrite)
         self.assertIn("ticket_orders", context)
-        self.assertEqual(meta["business_required_tables"], ["ticket_orders"])
+        self.assertNotIn("movies", context)
+        self.assertEqual(meta["selected_tables"], ["ticket_orders"])
 
     def test_configured_field_meaning_reaches_sql_prompt_without_mutating_schema(self):
         original = [{"table_name": "orders", "columns": [

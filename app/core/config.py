@@ -30,21 +30,6 @@ def _to_int(value: str | None, default: int) -> int:
         return default
 
 
-def _to_float(value: str | None, default: float) -> float:
-    if value is None:
-        return default
-    try:
-        return float(value)
-    except ValueError:
-        return default
-
-
-def _to_bool(value: str | None, default: bool) -> bool:
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _to_list(value: str | None, default: list[str]) -> list[str]:
     if value is None:
         return default
@@ -79,25 +64,6 @@ class Settings:
     query_audit_path: str = os.getenv("QUERY_AUDIT_PATH", "data/query-audit.jsonl")
     query_audit_max_bytes: int = max(4096, min(10 * 1024 * 1024, _to_int(os.getenv("QUERY_AUDIT_MAX_BYTES"), 1024 * 1024)))
     query_audit_backup_count: int = max(1, min(10, _to_int(os.getenv("QUERY_AUDIT_BACKUP_COUNT"), 3)))
-    embedding_api_url: str = os.getenv(
-        "EMBEDDING_API_URL",
-        "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding",
-    )
-    embedding_api_key: str | None = os.getenv("EMBEDDING_API_KEY") or os.getenv(
-        "DASHSCOPE_API_KEY"
-    ) or llm_api_key
-    embedding_model: str = os.getenv("EMBEDDING_MODEL", "text-embedding-v4")
-    embedding_dimension: int = _to_int(os.getenv("EMBEDDING_DIMENSION"), 1024)
-    embedding_timeout_seconds: int = _to_int(os.getenv("EMBEDDING_TIMEOUT_SECONDS"), 60)
-    semantic_retrieval_enabled: bool = _to_bool(
-        os.getenv("SEMANTIC_RETRIEVAL_ENABLED"),
-        True,
-    )
-    semantic_top_k: int = _to_int(os.getenv("SEMANTIC_TOP_K"), 3)
-    semantic_score_threshold: float = _to_float(
-        os.getenv("SEMANTIC_SCORE_THRESHOLD"),
-        0.55,
-    )
     datasource_sqlite_path: str = os.getenv("DATASOURCE_SQLITE_PATH", "data/app_state.sqlite3")
     schema_cache_ttl_seconds: int = _to_int(os.getenv("SCHEMA_CACHE_TTL_SECONDS"), 600)
     pg_schema: str = os.getenv("PG_SCHEMA", "public")

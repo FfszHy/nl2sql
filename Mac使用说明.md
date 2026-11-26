@@ -32,7 +32,7 @@ cp .env.example .env
 python -c 'import secrets; print(secrets.token_hex(32))'
 ```
 
-将生成的随机值填入 `.env` 的 `DATASOURCE_SECRET_KEY`，填写模型与 embedding API 的凭据。已有 `.env` 时保留原配置；已有注册数据源时不要随意更改 secret。
+将生成的随机值填入 `.env` 的 `DATASOURCE_SECRET_KEY`，填写语言模型 API 的凭据。已有 `.env` 时保留原配置；已有注册数据源时不要随意更改 secret。
 
 模板使用 DashScope 原生 API 格式。自定义模型接口需同时匹配 payload 和响应路径。`.env` 与运行时 `data/` 均已加入 `.gitignore`。
 
@@ -73,7 +73,7 @@ npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-访问 <http://127.0.0.1:5173>，进入「设置」，将后端地址填为 `http://127.0.0.1:8000`，填写只读数据库连接并保存注册。语义初始化需要调用模型/embedding API，失败信息会在返回结果中提供。
+访问 <http://127.0.0.1:5173>，进入「设置」，将后端地址填为 `http://127.0.0.1:8000`，填写只读数据库连接并保存注册。注册时会依据数据库元数据初始化表与字段的业务说明。可在「配置语义」中核对或修改。
 
 重新构建网页，在 `frontend/` 中执行 `npm run build`，输出到 `frontend/dist/`。也可在项目根目录直接启动现有构建产物：
 
@@ -89,7 +89,7 @@ python3 -m http.server 5173 --bind 127.0.0.1 --directory frontend/dist
 
 - **端口冲突**：可以更换 8000/5173；同时更新网页的后端地址。前端端口变化时，修改 `.env` 中 `CORS_ALLOW_ORIGINS` 为对应本地地址。
 - **数据库连接失败**：检查主机、端口、用户名、库名、SSL 和网络；Pooler 参数应以数据库管理端给出的值为准。
-- **模型或向量化失败**：核对 `.env` 中接口地址、凭据、模型名称和请求格式；注册成功不表示语义索引一定成功。
+- **模型调用失败**：核对 `.env` 中的语言模型接口地址、凭据、模型名称和请求格式。
 - **SQL 被拒绝**：已支持只读 WITH/CTE；主查询和每个 CTE 都须为 SELECT 查询，仍拒绝写入、危险函数、系统库和 SQL 注释。网页会显示后端具体错误；终端中的 `sql_validation_failed` 包含候选 SQL 与 trace_id，可据此核对误拒原因，分享前先脱敏。
 
 本项目无 API 鉴权，当前密码持久化为可逆混淆。保持仅本机使用，不要将服务直接暴露到公网。问题、Schema 与部分查询结果会发送给配置的模型服务，详见 [数据与安全说明](docs/security.md)。

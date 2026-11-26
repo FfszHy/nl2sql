@@ -18,9 +18,9 @@ from app.services.llm_service import (
     generate_sql,
 )
 from app.services.schema_cache_service import fetch_schema_with_cache, refresh_schema_cache
-from app.services.schema_service import apply_semantic_config, build_schema_context, fetch_schema
+from app.services.schema_service import apply_semantic_config, fetch_schema
 from app.services.semantic_config_service import load_semantic_config_maps
-from app.services.semantic_retrieval_service import retrieve_relevant_tables
+from app.services.schema_disclosure_service import build_schema_disclosure, schema_slice
 from app.services.sql_security import (
     extract_used_columns,
     extract_used_tables,
@@ -85,7 +85,9 @@ _BUSINESS_REPAIR_HINTS = {
 
 def _repair_feedback(exc: AppError) -> str:
     candidate = getattr(exc, "sql_candidate", "")
-    parts = [exc.message]
+    sqlstate = getattr(exc, "sqlstate", None)
+    parts = ([f"PostgreSQL {sqlstate}。请按已披露的字段检查类型、别名及表达式。"]
+             if exc.code == 1003 and sqlstate else [exc.message])
     reason = getattr(exc, "business_failure_reason", None)
     if reason in _BUSINESS_REPAIR_HINTS:
         # Only validator-owned diagnostic fields enter the repair prompt. They
@@ -102,7 +104,12 @@ def _repair_feedback(exc: AppError) -> str:
 
 
 def _is_schema_question(question: str) -> bool:
-    return bool(re.search(r"数据库.*(?:几|多少|哪些|什么).*表|有哪些表|表结构|字段结构|schema", question, re.IGNORECASE))
+    return bool(re.search(
+        r"(?:数据库|数据源).*(?:几|多少|哪些|什么).*表|有哪些表|"
+        r"(?:查看|列出|展示|显示).*(?:表结构|字段结构|\bschema\b)|"
+        r"^\s*(?:表结构|字段结构|schema)\s*[?？]?\s*$",
+        question, re.IGNORECASE,
+    ))
 
 
 def _resolve_datasource(
@@ -120,37 +127,6 @@ def _resolve_datasource(
             status_code=422,
         )
     return datasource, fetch_schema(datasource), None
-
-
-def _build_retrieved_schema_context(
-    data_source_id: str | None,
-    question: str,
-    schema: list[dict],
-    required_tables: list[str] | None = None,
-) -> tuple[str, dict[str, object] | None]:
-    if not data_source_id:
-        return build_schema_context(schema), None
-    retrieval = retrieve_relevant_tables(
-        data_source_id=data_source_id,
-        question=question,
-        schema=schema,
-    )
-    selected_tables = retrieval.get("selected_tables") or []
-    if not selected_tables:
-        retrieval["fallback_mode"] = "full_schema_context"
-        retrieval["selected_tables"] = [table["table_name"] for table in schema]
-        return build_schema_context(schema), retrieval
-    forced_tables = [name for name in required_tables or [] if name not in selected_tables]
-    selected_tables = list(dict.fromkeys([*selected_tables, *forced_tables]))
-    retrieval["selected_tables"] = selected_tables
-    retrieval["business_required_tables"] = forced_tables
-    table_set = set(selected_tables)
-    filtered_schema = [table for table in schema if table["table_name"] in table_set]
-    if not filtered_schema:
-        retrieval["fallback_mode"] = "full_schema_context"
-        retrieval["selected_tables"] = [table["table_name"] for table in schema]
-        return build_schema_context(schema), retrieval
-    return build_schema_context(filtered_schema), retrieval
 
 
 def _prepare_business_query(
@@ -189,18 +165,7 @@ def _build_schema_meta_result(
         "used_tables": table_names,
         "safety_checks": None,
     }
-    try:
-        data["response"] = generate_response(
-            question=question,
-            sql=data["sql"],
-            columns=columns,
-            rows=rows,
-            row_count=len(rows),
-        )
-    except AppError:
-        data["response"] = "当前数据库共 {} 张表: ".format(len(rows)) + "; ".join(
-            [f"{row[0]}({row[1]})" if row[1] else row[0] for row in rows]
-        )
+    data["response"] = f"当前数据源可见 {len(rows)} 张表。表名、说明和字段可在结果中查看。"
     if include_explanation:
         data["explanation"] = (
             f"问题“{question}”属于数据库结构元数据问题。"
@@ -223,6 +188,7 @@ def _run_once(
     trace_id: str | None = None,
     business_rewrite: dict | None = None,
     schema: list[dict] | None = None,
+    schema_disclosure: dict | None = None,
 ) -> tuple[dict, dict[str, object]]:
     generated_sql, sql_prompt_meta = generate_sql(
         question=question,
@@ -231,6 +197,7 @@ def _run_once(
         max_rows=max_rows,
         error_feedback=error_feedback,
         business_rewrite=business_rewrite,
+        schema_disclosure=schema_disclosure,
     )
     try:
         safe_sql, checks = validate_and_normalize_sql(generated_sql, max_rows=max_rows)
@@ -246,7 +213,10 @@ def _run_once(
         raise
     if schema is not None:
         try:
-            validate_schema_sql(safe_sql, schema, database_schema=settings.pg_schema)
+            validate_schema_sql(
+                safe_sql, schema, database_schema=settings.pg_schema,
+                disclosed_schema=schema_slice(schema, schema_disclosure) if schema_disclosure is not None else None,
+            )
         except AppError as exc:
             exc.sql_candidate = safe_sql
             exc.phase = "schema_validation"
@@ -297,7 +267,6 @@ def _run_once(
             safety_checks=checks.to_dict(),
             row_count=row_count,
             rewritten_question=(business_rewrite or {}).get("rewritten_question") or sql_prompt_meta.get("rewritten_question"),
-            few_shot_categories=sql_prompt_meta.get("few_shot_categories"),
         )
     else:
         data["explanation"] = None
@@ -341,18 +310,24 @@ def execute_query(request: QueryRequest, trace_id: str) -> dict:
             error_type="db_error",
             status_code=400,
         )
+    if _is_schema_question(request.question):
+        result = _build_schema_meta_result(request.question, schema, request.options.include_explanation)
+        result.update(
+            chart_config=None, chart_error=None, chart_selection=None,
+            elapsed_ms=int((time.perf_counter() - started) * 1000),
+            sql_generation={"attempt_count": 0, "repaired": False, "failures": [],
+                            "schema_refresh_attempted": False, "schema_refreshed": False},
+        )
+        audit_log(logger, "query_metadata_answered", trace_id=trace_id, table_count=len(schema))
+        return result
     try:
         schema, business_rewrite = _prepare_business_query(request.question, datasource, schema, resolved_data_source_id)
+        schema_context, disclosure = build_schema_disclosure(
+            question=request.question, schema=schema, business_rewrite=business_rewrite,
+        )
     except AppError as exc:
-        audit_log(logger, "business_rewrite_failed", trace_id=trace_id, **_error_fields(exc, "business_rewrite"))
+        audit_log(logger, "query_context_failed", trace_id=trace_id, **_error_fields(exc, "query_context"))
         raise
-    schema_context, retrieval_meta = _build_retrieved_schema_context(
-        data_source_id=resolved_data_source_id,
-        question=business_rewrite["rewritten_question"],
-        schema=schema,
-        required_tables=business_rewrite["required_tables"],
-    )
-    meta_answered = False
     max_attempts = settings.sql_generation_max_attempts if request.options.retry_on_error else 1
     failures = []
     error_feedback = None
@@ -370,14 +345,10 @@ def execute_query(request: QueryRequest, trace_id: str) -> dict:
                 trace_id=trace_id,
                 business_rewrite=business_rewrite,
                 schema=schema,
+                schema_disclosure=disclosure,
             )
             break
         except AppError as exc:
-            if exc.code == 2003 and _is_schema_question(request.question):
-                meta_answered = True
-                result = _build_schema_meta_result(request.question, schema, request.options.include_explanation)
-                sql_prompt_meta = {}
-                break
             failures.append({"error_code": exc.code, "error_type": exc.error_type})
             if attempt + 1 >= max_attempts or not _can_retry_sql(exc):
                 audit_log(logger, "query_failed", trace_id=trace_id, question=request.question,
@@ -395,6 +366,12 @@ def execute_query(request: QueryRequest, trace_id: str) -> dict:
                         request.question, fresh_datasource, fresh_schema, resolved_data_source_id,
                     )
                     _preserve_business_meaning(business_rewrite, fresh_rewrite)
+                    fresh_context, fresh_disclosure = build_schema_disclosure(
+                        question=request.question, schema=fresh_schema, business_rewrite=fresh_rewrite,
+                    )
+                    if any(edge not in fresh_disclosure["relationships"] for edge in disclosure["relationships"]):
+                        raise AppError(1026, "数据库结构已变化，原关联无法继续核对；请重新确认查询口径。",
+                                       "schema_disclosure_clarification", 422)
                 except Exception as refresh_problem:
                     refresh_error = refresh_problem if isinstance(refresh_problem, AppError) else AppError(
                         1003, f"Schema缓存刷新失败: {refresh_problem}", "schema_refresh_error", 503,
@@ -411,27 +388,22 @@ def execute_query(request: QueryRequest, trace_id: str) -> dict:
                     # keep the original database error as the primary failure.
                     raise exc
                 datasource, schema, business_rewrite = fresh_datasource, fresh_schema, fresh_rewrite
+                schema_context, disclosure = fresh_context, fresh_disclosure
                 schema_refreshed = True
-                if retrieval_meta is not None:
-                    retrieval_meta["fallback_mode"] = "refreshed_full_schema_context"
-                    retrieval_meta["selected_tables"] = [table["table_name"] for table in schema]
                 audit_log(logger, "schema_refreshed", trace_id=trace_id,
                           data_source_id=resolved_data_source_id, table_count=len(schema), phase="schema_refresh")
             retry_used = True
             error_feedback = _repair_feedback(exc)
-            # Repair uses all visible tables, so retrieval cannot hide a missing join target.
-            schema_context = build_schema_context(schema)
             audit_log(logger, "sql_repair_requested", trace_id=trace_id,
                       attempt=attempt + 1, **_error_fields(exc, "repair"))
     result["sql_generation"] = {"attempt_count": attempt + 1, "repaired": retry_used, "failures": failures,
                                 "schema_refresh_attempted": schema_refresh_attempted, "schema_refreshed": schema_refreshed}
     result["business_rewrite"] = business_rewrite
-    if retrieval_meta:
-        result["retrieval"] = retrieval_meta
+    result["schema_disclosure"] = disclosure
     result["chart_config"] = None
     result["chart_error"] = None
     result["chart_selection"] = None
-    if request.options.include_chart and not meta_answered:
+    if request.options.include_chart:
         try:
             selection = plan_chart(
                 question=request.question,
@@ -466,12 +438,13 @@ def execute_query(request: QueryRequest, trace_id: str) -> dict:
         question=request.question,
         sql=result["sql"],
         rewritten_question=sql_prompt_meta.get("rewritten_question"),
-        few_shot_categories=sql_prompt_meta.get("few_shot_categories"),
         mapping_count=len(sql_prompt_meta.get("mappings") or []),
         safety_checks=result.get("safety_checks"),
         elapsed_ms=elapsed_ms,
         retry_used=retry_used,
-        meta_answered=meta_answered,
+        disclosed_tables=disclosure["selected_tables"],
+        disclosure_strategy=disclosure["strategy"],
+        catalog_calls=disclosure["catalog_calls"],
         row_count=result.get("row_count"),
         include_chart=request.options.include_chart,
         business_profile_ids=business_rewrite["profile_ids"],
@@ -517,45 +490,7 @@ def explain_query(request: QueryExplainRequest, trace_id: str) -> dict:
             error_type="db_error",
             status_code=400,
         )
-    try:
-        schema, business_rewrite = _prepare_business_query(request.question, datasource, schema, resolved_data_source_id)
-    except AppError as exc:
-        audit_log(logger, "business_rewrite_failed", trace_id=trace_id, **_error_fields(exc, "business_rewrite"))
-        raise
-    schema_context, _ = _build_retrieved_schema_context(
-        data_source_id=resolved_data_source_id,
-        question=business_rewrite["rewritten_question"],
-        schema=schema,
-        required_tables=business_rewrite["required_tables"],
-    )
-    try:
-        error_feedback = None
-        for attempt in range(settings.sql_generation_max_attempts):
-            candidate_sql = ""
-            try:
-                candidate_sql, sql_prompt_meta = generate_sql(
-                    question=request.question,
-                    schema_context=schema_context,
-                    database_name=datasource.database,
-                    max_rows=200,
-                    business_rewrite=business_rewrite,
-                    error_feedback=error_feedback,
-                )
-                normalized_sql, _ = validate_and_normalize_sql(candidate_sql, max_rows=200)
-                validate_schema_sql(normalized_sql, schema, database_schema=settings.pg_schema)
-                validate_business_sql(normalized_sql, business_rewrite)
-                break
-            except AppError as exc:
-                exc.sql_candidate = candidate_sql
-                audit_log(logger, "query_explain_validation_failed", trace_id=trace_id, **_error_fields(exc, "explain_validation"))
-                if attempt + 1 < settings.sql_generation_max_attempts and _can_retry_sql(exc):
-                    error_feedback = _repair_feedback(exc)
-                    schema_context = build_schema_context(schema)
-                    continue
-                raise
-    except AppError as exc:
-        if exc.code != 2003 or not _is_schema_question(request.question):
-            raise
+    if _is_schema_question(request.question):
         table_names = [table["table_name"] for table in schema]
         return {
             "candidate_sql": "",
@@ -566,8 +501,41 @@ def explain_query(request: QueryExplainRequest, trace_id: str) -> dict:
             ),
             "used_tables": table_names,
             "used_columns": [],
-            "business_rewrite": business_rewrite,
         }
+    try:
+        schema, business_rewrite = _prepare_business_query(request.question, datasource, schema, resolved_data_source_id)
+        schema_context, disclosure = build_schema_disclosure(
+            question=request.question, schema=schema, business_rewrite=business_rewrite,
+        )
+    except AppError as exc:
+        audit_log(logger, "query_explain_context_failed", trace_id=trace_id, **_error_fields(exc, "query_context"))
+        raise
+    error_feedback = None
+    for attempt in range(settings.sql_generation_max_attempts):
+        candidate_sql = ""
+        try:
+            candidate_sql, sql_prompt_meta = generate_sql(
+                question=request.question,
+                schema_context=schema_context,
+                database_name=datasource.database,
+                max_rows=200,
+                business_rewrite=business_rewrite,
+                error_feedback=error_feedback,
+                schema_disclosure=disclosure,
+            )
+            normalized_sql, _ = validate_and_normalize_sql(candidate_sql, max_rows=200)
+            validate_schema_sql(
+                normalized_sql, schema, database_schema=settings.pg_schema,
+                disclosed_schema=schema_slice(schema, disclosure),
+            )
+            validate_business_sql(normalized_sql, business_rewrite)
+            break
+        except AppError as exc:
+            exc.sql_candidate = candidate_sql
+            audit_log(logger, "query_explain_validation_failed", trace_id=trace_id, **_error_fields(exc, "explain_validation"))
+            if attempt + 1 >= settings.sql_generation_max_attempts or not _can_retry_sql(exc):
+                raise
+            error_feedback = _repair_feedback(exc)
     used_tables = extract_used_tables(normalized_sql)
     used_columns = extract_used_columns(normalized_sql)
     result = {
@@ -579,11 +547,11 @@ def explain_query(request: QueryExplainRequest, trace_id: str) -> dict:
             safety_checks=None,
             row_count=None,
             rewritten_question=sql_prompt_meta.get("rewritten_question"),
-            few_shot_categories=sql_prompt_meta.get("few_shot_categories"),
         ),
         "used_tables": used_tables,
         "used_columns": used_columns,
         "business_rewrite": business_rewrite,
+        "schema_disclosure": disclosure,
         "sql_generation": {"attempt_count": attempt + 1, "repaired": attempt > 0},
     }
     audit_log(
@@ -593,8 +561,10 @@ def explain_query(request: QueryExplainRequest, trace_id: str) -> dict:
         question=request.question,
         candidate_sql=normalized_sql,
         rewritten_question=sql_prompt_meta.get("rewritten_question"),
-        few_shot_categories=sql_prompt_meta.get("few_shot_categories"),
         mapping_count=len(sql_prompt_meta.get("mappings") or []),
         used_tables=used_tables,
+        disclosed_tables=disclosure["selected_tables"],
+        disclosure_strategy=disclosure["strategy"],
+        catalog_calls=disclosure["catalog_calls"],
     )
     return result

@@ -21,7 +21,6 @@ class QueryRepairTests(unittest.TestCase):
     def harness(self, stack, candidates, max_attempts=3):
         stack.enter_context(patch.object(query_service, "_resolve_datasource", return_value=(self.datasource, self.schema, None)))
         stack.enter_context(patch.object(query_service, "_prepare_business_query", return_value=(self.schema, self.plan)))
-        stack.enter_context(patch.object(query_service, "_build_retrieved_schema_context", return_value=("retrieved context", None)))
         stack.enter_context(patch.object(query_service.settings, "sql_generation_max_attempts", max_attempts))
         generate = stack.enter_context(patch.object(query_service, "generate_sql", side_effect=[(sql, {}) for sql in candidates]))
         execute = stack.enter_context(patch.object(query_service, "execute_select_sql", return_value=(["city_name"], [["City_001"]], 1)))

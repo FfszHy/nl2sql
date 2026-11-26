@@ -35,7 +35,6 @@ def _migrate_legacy_datasource_schema(cursor: sqlite3.Cursor) -> None:
     for table in (
         "datasource_semantic_table_config",
         "datasource_semantic_field_config",
-        "datasource_semantic_index",
         "datasource_schema_cache",
         "datasources",
     ):
@@ -72,29 +71,6 @@ def init_sqlite_store() -> None:
                 refreshed_at TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             )
-            """
-        )
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS datasource_semantic_index (
-                data_source_id TEXT NOT NULL,
-                table_name TEXT NOT NULL,
-                table_comment TEXT NOT NULL,
-                semantic_text TEXT NOT NULL,
-                aliases_json TEXT NOT NULL,
-                embedding_json TEXT NOT NULL,
-                embedding_model TEXT NOT NULL,
-                embedding_dimension INTEGER NOT NULL,
-                schema_signature TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (data_source_id, table_name)
-            )
-            """
-        )
-        cursor.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_semantic_index_datasource
-            ON datasource_semantic_index (data_source_id)
             """
         )
         cursor.execute(

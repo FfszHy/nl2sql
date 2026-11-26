@@ -14,8 +14,6 @@
 | `POST /datasources/{id}/schema/refresh` | 刷新 Schema 缓存 |
 | `GET /datasources/{id}/semantic-config/schema` | 读取语义配置 |
 | `POST /datasources/{id}/semantic-config` | 保存业务描述和别名 |
-| `POST /datasources/{id}/semantic-index/refresh` | 更新向量索引 |
-| `GET /datasources/{id}/semantic-index/status` | 查询语义索引状态 |
 | `POST /query` | 问数 |
 | `POST /query/explain` | 查询解释 |
 
@@ -43,7 +41,7 @@ curl -X POST http://127.0.0.1:8000/healthz
 
 连接默认使用 `sslmode=require`。网页当前没有 SSL 模式选择；无 SSL 的本地测试数据库可通过 API 显式配置 `sslmode=disable`。`allowed_tables` 可限制用于生成及字段校验的 Schema，实际访问权限仍由数据库角色控制。
 
-注册会尝试建立语义索引；注册成功与索引初始化成功分别检查，具体状态以响应为准。
+注册后会读取允许访问的表和字段，根据数据库注释、字段名与类型初始化业务说明。`data.semantic_bootstrap` 返回初始化状态、已保存的表数和字段数，初始化失败时会附上原因。
 
 ## 问数
 
@@ -61,6 +59,10 @@ curl -X POST http://127.0.0.1:8000/healthz
   }
 }
 ```
+
+问数和解释接口在生成 SQL 后返回 `data.schema_disclosure`。其中 `selected_tables` 和 `selected_columns` 记录本次提供给生成模型的表与字段，`relationships` 记录关联两端的列、基数和证据来源。`available_table_count` 是数据源当前可见的表数，`catalog_calls` 是目录导航使用的模型调用次数。这两项可用于区分数据库规模和单次问题实际使用的范围。
+
+当表、字段或关联角色需要进一步确认时，接口返回 HTTP 422、`error_type: schema_disclosure_clarification` 和具体问题。API 调用方可把原问题与补充条件一起提交。网页会在同一对话和数据源内自动合并用户的补充回答。
 
 ## 图表配置
 

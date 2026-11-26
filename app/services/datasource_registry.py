@@ -73,21 +73,17 @@ def create_datasource(name: str, datasource: DataSourceConfig) -> dict:
         "name": name.strip(),
         "created_at": created_at,
     }
-    warning: str | None = None
     bootstrap_result: dict[str, object] = {
         "auto_configured": False,
         "saved_table_count": 0,
         "saved_field_count": 0,
-        "vectorized": False,
-        "indexed_tables": 0,
         "updated_at": None,
         "warning": None,
     }
     try:
         bootstrap_result = run_semantic_bootstrap(data_source_id)
     except Exception as exc:
-        warning = f"自动语义初始化或向量化失败: {exc}"
-        bootstrap_result["warning"] = warning
+        bootstrap_result["warning"] = f"自动语义初始化失败: {exc}"
     result["semantic_bootstrap"] = bootstrap_result
     return result
 

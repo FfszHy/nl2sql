@@ -118,7 +118,6 @@ class QueryChartTests(unittest.TestCase):
         )
         with (
             patch.object(query_service, "_resolve_datasource", return_value=(self.datasource, [{"table_name": "report"}], None)),
-            patch.object(query_service, "_build_retrieved_schema_context", return_value=("test schema", None)),
             patch.object(query_service, "_run_once", return_value=(dict(self.result), {})),
         ):
             return query_service.execute_query(request, trace_id="test-chart-trace")
@@ -211,13 +210,13 @@ class QueryChartTests(unittest.TestCase):
         )
         with (
             patch.object(query_service, "_resolve_datasource", return_value=(self.datasource, [{"table_name": "report"}], None)),
-            patch.object(query_service, "_build_retrieved_schema_context", return_value=("test schema", None)),
-            patch.object(query_service, "_run_once", side_effect=AppError(2003, "metadata", "sql_security_error")),
+            patch.object(query_service, "_run_once") as query,
             patch.object(query_service, "_build_schema_meta_result", return_value=dict(self.result)),
             patch.object(query_service, "plan_chart") as chart,
         ):
             data = query_service.execute_query(request, trace_id="test-chart-trace")
         chart.assert_not_called()
+        query.assert_not_called()
         self.assertIsNone(data["chart_config"])
 
 

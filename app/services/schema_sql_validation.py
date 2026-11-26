@@ -125,6 +125,7 @@ def validate_schema_sql(
     sql: str,
     schema: list[dict[str, Any]],
     database_schema: str | None = None,
+    disclosed_schema: list[dict[str, Any]] | None = None,
 ) -> None:
     """Call after the separate single-statement/read-only safety check.
 
@@ -136,10 +137,28 @@ def validate_schema_sql(
         str(table["table_name"]): {str(column["name"]): "UNKNOWN" for column in table.get("columns", [])}
         for table in schema
     }
+    disclosed_tables = {
+        str(table["table_name"]): {str(column["name"]): "UNKNOWN" for column in table.get("columns", [])}
+        for table in disclosed_schema
+    } if disclosed_schema is not None else tables
     try:
         query = normalize_identifiers(parse_one(sql, read="postgres"), dialect="postgres")
-        _check_physical_names(query, tables, database_schema)
-        known_schema = MappingSchema({database_schema: tables}, dialect="postgres", normalize=False)
+        _check_physical_names(query, disclosed_tables, database_schema)
+        if disclosed_schema is not None:
+            for scope in traverse_scope(query):
+                physical_sources = {
+                    alias: source for alias, (_, source) in scope.selected_sources.items() if isinstance(source, exp.Table)
+                }
+                if any(source.alias_column_names for source in physical_sources.values()):
+                    _reject("请保留已披露的物理表字段名，避免按位置重命名字段。")
+                if any(join.args.get("method") == "NATURAL" for join in scope.expression.args.get("joins", [])):
+                    _reject("请用已披露的关联键显式连接表。")
+                if any(column.is_star and column.table in physical_sources for column in _scope_columns(scope)):
+                    _reject("请显式列出已提供的物理表字段，避免通配符读取未披露字段。")
+                for projection in scope.expression.selects:
+                    if isinstance(projection, exp.Star) and physical_sources:
+                        _reject("请显式列出已提供的物理表字段，避免通配符读取未披露字段。")
+        known_schema = MappingSchema({database_schema: disclosed_tables}, dialect="postgres", normalize=False)
         qualified = qualify(
             query.copy(), dialect="postgres", db=database_schema, schema=known_schema,
             infer_schema=False, expand_alias_refs=False, validate_qualify_columns=False,
@@ -147,6 +166,20 @@ def validate_schema_sql(
         )
         _check_unqualified_names(qualified, known_schema)
         validate_qualify_columns(qualified)
+        if disclosed_tables != tables:
+            # PostgreSQL resolves unqualified names against every real column in the
+            # selected physical sources. A partial view alone can miss an ambiguity.
+            full_schema = MappingSchema({database_schema: tables}, dialect="postgres", normalize=False)
+            full_query = qualify(
+                query.copy(), dialect="postgres", db=database_schema, schema=full_schema,
+                infer_schema=False, expand_alias_refs=False, validate_qualify_columns=False,
+                quote_identifiers=False, identify=False,
+            )
+            try:
+                _check_unqualified_names(full_query, full_schema)
+                validate_qualify_columns(full_query)
+            except (AppError, OptimizeError):
+                _reject("部分字段在真实数据库中无法唯一解析，请用表别名明确限定字段来源。")
     except AppError:
         raise
     except OptimizeError as exc:

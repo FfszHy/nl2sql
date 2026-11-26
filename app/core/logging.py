@@ -14,8 +14,9 @@ from app.core.config import settings
 _AUDIT_FIELDS = {
     "trace_id", "question", "sql", "candidate_sql", "error_type", "error_code",
     "error_message", "phase", "sqlstate", "attempt", "attempt_count", "elapsed_ms",
-    "retry_used", "meta_answered", "row_count", "include_chart", "rewritten_question",
-    "few_shot_categories", "mapping_count", "safety_checks", "used_tables", "used_columns",
+    "retry_used", "row_count", "include_chart", "rewritten_question",
+    "mapping_count", "safety_checks", "used_tables", "used_columns",
+    "disclosed_tables", "disclosure_strategy", "catalog_calls",
     "business_profile_ids", "business_metric_ids", "table_count", "data_source_id",
     "method", "path", "status_code",
     "business_failure_reason", "business_failure_details", "chart_type", "chart_intent", "chart_reason",

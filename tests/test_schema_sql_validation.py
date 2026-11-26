@@ -94,6 +94,31 @@ class SchemaSQLValidationTests(unittest.TestCase):
             {"table_name": "MixedTable", "columns": [{"name": "ExactName"}]},
         ])
 
+    def test_candidate_can_only_use_disclosed_physical_tables_and_fields(self):
+        disclosed = [
+            {"table_name": "cities", "columns": [{"name": "city_name"}, {"name": "city_id"}]},
+            {"table_name": "cinemas", "columns": [{"name": "cinema_id"}]},
+        ]
+        rejected = [
+            "SELECT membership_level FROM customers",
+            "SELECT cinema_name FROM cinemas",
+            "SELECT city_id FROM cities JOIN cinemas ON cities.city_id = cinemas.cinema_id",
+            "SELECT * FROM cinemas",
+            "SELECT ROW_TO_JSON(c.*) AS object FROM cinemas c",
+            "SELECT c.id FROM cinemas AS c(id)",
+            "SELECT cities.city_name FROM cities NATURAL JOIN cinemas",
+        ]
+        for sql in rejected:
+            with self.subTest(sql=sql), self.assertRaises(AppError) as caught:
+                validate_schema_sql(sql, SCHEMA, disclosed_schema=disclosed, database_schema="public")
+            self.assertEqual(caught.exception.code, 1028)
+            self.assertNotIn("total_amount", caught.exception.message)
+        validate_schema_sql(
+            "WITH scoped AS (SELECT cinema_id FROM cinemas) SELECT * FROM scoped",
+            SCHEMA, disclosed_schema=disclosed, database_schema="public",
+        )
+        validate_schema_sql("SELECT COUNT(*) FROM cinemas", SCHEMA, disclosed_schema=disclosed, database_schema="public")
+
 
 if __name__ == "__main__":
     unittest.main()

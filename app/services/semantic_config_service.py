@@ -5,7 +5,7 @@ from typing import Any
 
 from app.core.errors import AppError
 from app.models.contracts import SemanticFieldConfigItem, SemanticTableConfigItem
-from app.services.schema_cache_service import fetch_schema_with_cache, refresh_schema_cache
+from app.services.schema_cache_service import fetch_schema_with_cache
 from app.services.sqlite_store import get_connection, init_sqlite_store
 
 
@@ -413,7 +413,3 @@ def bootstrap_semantic_config(data_source_id: str, schema: list[dict[str, Any]])
         "saved_field_count": len(upsert_rows),
         "updated_at": now,
     }
-
-
-def refresh_schema_before_config(data_source_id: str) -> None:
-    refresh_schema_cache(data_source_id)

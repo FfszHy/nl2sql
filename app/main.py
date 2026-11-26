@@ -166,28 +166,6 @@ async def datasource_schema_refresh(data_source_id: str, request: Request):
     return success_response(data=data, trace_id=request.state.trace_id)
 
 
-@app.post("/datasources/{data_source_id}/semantic-index/refresh")
-async def datasource_semantic_index_refresh(data_source_id: str, request: Request):
-    from app.services.semantic_config_service import refresh_schema_before_config
-    from app.services.schema_cache_service import fetch_schema_with_cache
-    from app.services.semantic_retrieval_service import refresh_semantic_index
-
-    refresh_schema_before_config(data_source_id)
-    _, schema = fetch_schema_with_cache(data_source_id)
-    data = refresh_semantic_index(data_source_id, schema)
-    return success_response(data=data, trace_id=request.state.trace_id)
-
-
-@app.get("/datasources/{data_source_id}/semantic-index/status")
-async def datasource_semantic_index_status(data_source_id: str, request: Request):
-    from app.services.datasource_registry import get_datasource
-    from app.services.semantic_retrieval_service import get_semantic_index_status
-
-    get_datasource(data_source_id)
-    data = get_semantic_index_status(data_source_id)
-    return success_response(data=data, trace_id=request.state.trace_id)
-
-
 @app.get("/datasources/{data_source_id}/semantic-config/schema")
 async def datasource_semantic_config_schema(data_source_id: str, request: Request):
     from app.services.semantic_config_service import get_semantic_config_schema
@@ -200,23 +178,9 @@ async def datasource_semantic_config_schema(data_source_id: str, request: Reques
 async def datasource_semantic_config_save(data_source_id: str, payload: dict, request: Request):
     from app.models.contracts import SemanticConfigSaveRequest
     from app.services.semantic_config_service import save_semantic_config
-    from app.services.schema_cache_service import fetch_schema_with_cache
-    from app.services.semantic_retrieval_service import refresh_semantic_index
 
     model = SemanticConfigSaveRequest.model_validate(payload)
     data = save_semantic_config(data_source_id, model.tables, model.fields)
-    _, schema = fetch_schema_with_cache(data_source_id)
-    try:
-        index_result = refresh_semantic_index(data_source_id, schema)
-        data["reindexed"] = True
-        data["indexed_tables"] = index_result["indexed_tables"]
-        data["vector_updated_at"] = index_result["updated_at"]
-        data["reindex_error"] = None
-    except Exception as exc:
-        data["reindexed"] = False
-        data["indexed_tables"] = 0
-        data["vector_updated_at"] = None
-        data["reindex_error"] = f"{exc}"
     return success_response(data=data, trace_id=request.state.trace_id)
 
 

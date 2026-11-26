@@ -2,16 +2,15 @@
 
 ## 模型与运行配置
 
-配置模板见 [.env.example](../.env.example)。默认使用 DashScope 原生 API；填写 `LLM_API_KEY`，确认该 key 可以调用模板中的语言模型与 embedding 服务。`EMBEDDING_API_KEY` 留空时依次回退到 `DASHSCOPE_API_KEY` 和语言模型 key；需要独立凭据时单独填写。
+配置模板见 [.env.example](../.env.example)。默认使用 DashScope 原生 API。填写 `LLM_API_KEY`，确认该凭据有权调用所配置的语言模型。
 
-更换模型接口时，应核对 `LLM_API_URL`、`LLM_MODEL`、鉴权头和方案、`LLM_PAYLOAD_MODEL_PATH`、`LLM_PAYLOAD_MESSAGES_PATH`、`LLM_PAYLOAD_EXTRA_JSON`、`LLM_RESPONSE_CONTENT_PATHS`。embedding 服务还需匹配 URL、模型及向量维度，仅修改模型 URL 不足以保证兼容。
+更换模型接口时，应核对 `LLM_API_URL`、`LLM_MODEL`、鉴权头和方案、`LLM_PAYLOAD_MODEL_PATH`、`LLM_PAYLOAD_MESSAGES_PATH`、`LLM_PAYLOAD_EXTRA_JSON`、`LLM_RESPONSE_CONTENT_PATHS`。
 
 | 配置 | 默认值与用途 |
 | --- | --- |
 | `DATASOURCE_SECRET_KEY` | 必须替换模板值；生成随机值后填入 `.env`，注册数据源后保持稳定 |
 | `PG_SCHEMA` | `public`；指定查询使用的 PostgreSQL 模式 |
 | `SQL_GENERATION_MAX_ATTEMPTS` | `5`；包括首次生成，范围1–10 |
-| `SEMANTIC_RETRIEVAL_ENABLED` | `true`；使用业务描述和别名检索相关表 |
 | `QUERY_AUDIT_PATH` | `data/query-audit.jsonl`；空字符串关闭文件审计 |
 | `CORS_ALLOW_ORIGINS` | 本机5173端口；前端端口变化时更新允许的地址 |
 
