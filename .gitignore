@@ -11,8 +11,9 @@
 *.pem
 *.key
 
-# Local project documentation
+# Local project documentation and evaluations
 /docs/
+/evals/
 
 # Python environments and generated files
 __pycache__/
