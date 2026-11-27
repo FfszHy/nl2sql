@@ -11,6 +11,9 @@
 *.pem
 *.key
 
+# Local project documentation
+/docs/
+
 # Python environments and generated files
 __pycache__/
 *.py[cod]

@@ -8,7 +8,7 @@
 
 ## 本地合成评测
 
-在仓库根目录安装项目依赖，并在 `.env.enterprise` 填写 `EDA_CHAT_BASE_URL`、`EDA_CHAT_MODEL` 和 `EDA_CHAT_API_KEY`。向量检索可另填 `EDA_EMBEDDING_BASE_URL`、`EDA_EMBEDDING_MODEL` 和 `EDA_EMBEDDING_API_KEY`。向量配置留空时使用词法检索。同名环境变量优先于文件配置。模型接口与思考模式的配置见[项目 README](../../README.md#模型服务)。
+在仓库根目录安装项目依赖，参照 [环境模板](../../.env.example) 配置 `.env.enterprise`。可同时配置向量服务，留空时使用词法检索。同名环境变量优先于文件配置。
 
 ```bash
 python -m evals.golden.local --check
@@ -16,7 +16,7 @@ python -m evals.golden.local --check
 
 `--check` 只验证本地模型配置的格式。凭据权限、模型额度与问数表现需要实际运行才能验证。
 
-实际运行需要一个本地测试 PostgreSQL 15+ 实例，支持 `pg_trgm` 和 `pgvector`。将 `EDA_EVAL_PG_ADMIN_DSN` 设为该实例管理库的 PostgreSQL URL，写明用户名、库名及本地 Unix socket 或回环地址。账户需要创建和清理临时数据库、角色并安装所需扩展的权限。每次运行会新建独立数据库和只读执行角色，装载合成业务数据与 RLS 策略，并在结束时清理。评测使用进程内应用、临时库连接和临时签发的合成身份，连接已配置的对话模型和可选的向量服务。
+实际运行需要一个支持 `pg_trgm` 和 `pgvector` 的本地测试库。将 `EDA_EVAL_PG_ADMIN_DSN` 指向该实例的管理库，写明用户名、库名及本地 Unix socket 或回环地址。账户需要创建和清理临时数据库、角色并安装所需扩展的权限。每次运行会新建独立数据库和只读执行角色，装载合成业务数据与 RLS 策略，并在结束时清理。评测使用进程内应用、临时库连接和临时签发的合成身份，连接已配置的对话模型和可选的向量服务。
 
 可先验证本地数据库、目录发布和合成数据的 RLS。预检以词法模式发布临时目录，校验两个合成组织及空授权的可见数据。预检不调用对话或向量服务，输出 `preflight_ready` 清单。实际运行会使用新的输出目录，并验证模型和混合检索表现。
 
@@ -67,7 +67,7 @@ python -m evals.golden.local --resume-from "$run_dir/full" --output "$run_dir/co
 
 ## 评测已启动的服务
 
-为专用评测环境创建空的 PostgreSQL 业务库，并参照项目 README 配置执行角色、元数据库和检查点。此处将 `EDA_EVAL_PG_ADMIN_DSN` 指向该空业务库，使种子脚本能创建 `eda_gold` schema、RLS 策略和授权。执行角色默认使用 `agent_ro_executor`。
+为专用评测环境创建空的业务库，并参照 [环境模板](../../.env.example) 配置执行角色、元数据库和检查点。此处将 `EDA_EVAL_PG_ADMIN_DSN` 指向该空业务库，使种子脚本能创建 `eda_gold` schema、RLS 策略和授权。执行角色默认使用 `agent_ro_executor`。
 
 ```bash
 python -m evals.golden.fixture
