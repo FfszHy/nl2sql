@@ -1,204 +1,192 @@
-import uuid
-from time import perf_counter
+from __future__ import annotations
 
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
-from app.core.config import settings
-from app.core.errors import AppError
-from app.core.logging import audit_log, get_logger
-from app.core.response import error_response, success_response
+from anyio import CancelScope
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from langgraph.types import Command
+from pydantic import Field
+from starlette.types import Send
 
-app = FastAPI(title=settings.app_name)
-logger = get_logger("app.audit.http")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_allow_origins,
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-@app.on_event("startup")
-async def startup_event():
-    from app.services.sqlite_store import init_sqlite_store
-
-    init_sqlite_store()
+from app.api.auth import require_identity
+from app.api.runtime import Runtime, open_runtime, terminal_error_notice
+from app.core.config import Settings
+from app.core.errors import AgentError
+from app.core.state import Identity, StrictModel
+from app.tools.contract import ResumeInput
 
 
-@app.middleware("http")
-async def response_envelope(request: Request, call_next):
-    trace_id = request.headers.get("x-trace-id") or str(uuid.uuid4())
-    request.state.trace_id = trace_id
-    started = perf_counter()
-    response = await call_next(request)
-    elapsed_ms = int((perf_counter() - started) * 1000)
-    audit_log(
-        logger,
-        "http_request",
-        trace_id=trace_id,
-        method=request.method,
-        path=request.url.path,
-        status_code=response.status_code,
-        elapsed_ms=elapsed_ms,
-    )
-    return response
+class QueryInput(StrictModel):
+    question: str = Field(min_length=1, max_length=3000)
 
 
-@app.exception_handler(AppError)
-async def app_error_handler(request: Request, exc: AppError):
-    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
-    audit_log(
-        logger,
-        "app_error",
-        trace_id=trace_id,
-        path=request.url.path,
-        error_type=exc.error_type,
-        error_code=exc.code,
-    )
-    return JSONResponse(
-        status_code=exc.status_code,
-        content=error_response(
-            code=exc.code,
-            message=exc.message,
-            error_type=exc.error_type,
-            trace_id=trace_id,
-        ),
-    )
+Principal = Annotated[Identity, Depends(require_identity)]
+_HEARTBEAT_SECONDS = 10
 
 
-@app.exception_handler(RequestValidationError)
-async def validation_error_handler(request: Request, exc: RequestValidationError):
-    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
-    audit_log(
-        logger,
-        "validation_error",
-        trace_id=trace_id,
-        path=request.url.path,
-        error_type="validation_error",
-        error_code=4220,
-    )
-    return JSONResponse(
-        status_code=422,
-        content=error_response(
-            code=4220,
-            message=str(exc),
-            error_type="validation_error",
-            trace_id=trace_id,
-        ),
-    )
+async def with_heartbeats(events: AsyncIterator[str]) -> AsyncIterator[str]:
+    queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1)
+
+    async def produce() -> None:
+        try:
+            async for event in events:
+                await queue.put(event)
+        finally:
+            await events.aclose()
+
+    producer = asyncio.create_task(produce())
+    pending = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.create_task(queue.get())
+            done, _ = await asyncio.wait((pending, producer), timeout=_HEARTBEAT_SECONDS,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                yield ": keepalive\n\n"
+                continue
+            # The producer may finish before the getter wakes for its last frame.
+            if pending in done or not queue.empty():
+                event = await pending
+                pending = None
+                yield event
+                continue
+            if not producer.cancelled():
+                producer.result()
+            return
+    finally:
+        producer.cancel()
+        cancelled_tasks = [producer]
+        if pending is not None:
+            pending.cancel()
+            cancelled_tasks.append(pending)
+        # Starlette's disconnect scope keeps cancelling awaits until cleanup is shielded.
+        with CancelScope(shield=True):
+            await asyncio.gather(*cancelled_tasks, return_exceptions=True)
 
 
-@app.exception_handler(Exception)
-async def fallback_error_handler(request: Request, exc: Exception):
-    trace_id = getattr(request.state, "trace_id", str(uuid.uuid4()))
-    audit_log(
-        logger,
-        "internal_error",
-        trace_id=trace_id,
-        path=request.url.path,
-        error_type="internal_error",
-        error_code=5000,
-    )
-    return JSONResponse(
-        status_code=500,
-        content=error_response(
-            code=5000,
-            message=f"内部错误: {exc}",
-            error_type="internal_error",
-            trace_id=trace_id,
-        ),
-    )
+class QueryStreamingResponse(StreamingResponse):
+    def __init__(self, events: AsyncIterator[str]) -> None:
+        self.events = with_heartbeats(events)
+        super().__init__(self.events, media_type="text/event-stream", headers={
+            "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no",
+        })
+
+    async def stream_response(self, send: Send) -> None:
+        try:
+            await super().stream_response(send)
+        finally:
+            # A disconnect can occur during send, while the body iterator is paused at yield.
+            with CancelScope(shield=True):
+                await self.events.aclose()
 
 
-@app.post("/healthz")
-async def healthz(request: Request):
-    data = {"status": "ok", "service": settings.app_name}
-    return success_response(data=data, trace_id=request.state.trace_id)
+def create_app(runtime: Runtime | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if runtime is not None:
+            app.state.agent = runtime
+            yield
+            return
+        async with open_runtime(Settings()) as agent:
+            app.state.agent = agent
+            yield
 
+    app = FastAPI(title="Enterprise Data Agent", version="0.1.0", lifespan=lifespan)
+    if runtime is not None:
+        app.state.agent = runtime
 
-@app.post("/datasources/test")
-async def datasource_test(payload: dict, request: Request):
-    from app.models.contracts import DataSourceTestRequest
-    from app.services.database import test_connection
+    @app.exception_handler(AgentError)
+    async def agent_error(request: Request, error: AgentError) -> JSONResponse:
+        headers = {"Cache-Control": "no-store"}
+        if error.status_code == 401:
+            headers["WWW-Authenticate"] = "Bearer"
+        return JSONResponse({"code": error.code, "message": error.message}, error.status_code, headers=headers)
 
-    model = DataSourceTestRequest.model_validate(payload)
-    data = test_connection(model.datasource)
-    return success_response(data=data, trace_id=request.state.trace_id)
+    @app.get("/healthz")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
 
+    @app.get("/readyz")
+    async def readiness(request: Request) -> JSONResponse:
+        agent: Runtime | None = getattr(request.app.state, "agent", None)
+        ready = agent is not None and await agent.is_ready()
+        return JSONResponse({"status": "ready" if ready else "unavailable"}, 200 if ready else 503,
+                            headers={"Cache-Control": "no-store"})
 
-@app.post("/datasources")
-async def datasource_create(payload: dict, request: Request):
-    from app.models.contracts import DataSourceCreateRequest
-    from app.services.datasource_registry import create_datasource
+    @app.get("/api/auth/config")
+    async def auth_config(request: Request) -> JSONResponse:
+        return JSONResponse(request.app.state.agent.verifier.browser_config(), headers={"Cache-Control": "no-store"})
 
-    model = DataSourceCreateRequest.model_validate(payload)
-    data = create_datasource(model.name, model.datasource)
-    return success_response(data=data, trace_id=request.state.trace_id)
+    @app.post("/api/query")
+    async def start_query(body: QueryInput, identity: Principal, request: Request) -> StreamingResponse:
+        trace = uuid4()
+        agent: Runtime = request.app.state.agent
+        await agent.create_state(trace, identity, body.question)
+        response = QueryStreamingResponse(agent.stream(trace, identity, None))
+        response.headers["X-Trace-ID"] = str(trace)
+        return response
 
+    @app.get("/api/query/{trace_id}")
+    async def query_status(trace_id: UUID, identity: Principal, request: Request) -> JSONResponse:
+        agent: Runtime = request.app.state.agent
+        snapshot = await agent.authorized_snapshot(trace_id, identity)
+        state = snapshot.values
+        record = await agent.terminal_record(trace_id, identity, state)
+        if record is not None and "terminal_failure" in record:
+            body = {"status": "failed", "error": record["terminal_failure"]}
+        elif snapshot.next:
+            waiting = state.get("pending_questions")
+            body = {"status": "clarification" if waiting else "running", "questions": waiting or []}
+        elif state.get("execution"):
+            if record is not None and record.get("status") == "completed":
+                body = {"status": "completed", "result_id": state["execution"]["result_id"]}
+            else:
+                body = {"status": "running", "questions": []}
+        else:
+            body = {"status": "failed", "error": terminal_error_notice(state)}
+        return JSONResponse({"trace_id": str(trace_id), **body}, headers={"Cache-Control": "no-store"})
 
-@app.get("/datasources/{data_source_id}")
-async def datasource_get(data_source_id: str, request: Request):
-    from app.services.datasource_registry import get_datasource
+    @app.post("/api/query/{trace_id}/resume")
+    async def resume_query(trace_id: UUID, body: ResumeInput, identity: Principal, request: Request) -> StreamingResponse:
+        agent: Runtime = request.app.state.agent
+        await agent.ensure_resume(trace_id, identity, body.answers)
+        return QueryStreamingResponse(agent.stream(trace_id, identity, Command(resume=body.answers)))
 
-    data = get_datasource(data_source_id)
-    return success_response(data=data, trace_id=request.state.trace_id)
+    @app.post("/api/query/{trace_id}/continue")
+    async def continue_query(trace_id: UUID, identity: Principal, request: Request) -> StreamingResponse:
+        agent: Runtime = request.app.state.agent
+        await agent.authorized_snapshot(trace_id, identity)
+        return QueryStreamingResponse(agent.stream(trace_id, identity, None))
 
+    @app.get("/api/results/{result_id}")
+    async def query_result(result_id: UUID, identity: Principal, request: Request) -> JSONResponse:
+        result = await request.app.state.agent.results.read(result_id, identity)
+        return JSONResponse(result, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
-@app.post("/datasources/{data_source_id}/test")
-async def datasource_test_by_id(data_source_id: str, request: Request):
-    from app.services.database import test_connection
-    from app.services.datasource_registry import get_datasource_config
+    web_dist = Path(__file__).resolve().parent.parent / "web" / "dist"
+    if (web_dist / "index.html").is_file():
+        @app.get("/", include_in_schema=False)
+        async def frontend(request: Request) -> FileResponse:
+            config = request.app.state.agent.verifier.browser_config()
+            token_origin = urlsplit(config.get("token_endpoint") or "")
+            connection_sources = "'self'"
+            if token_origin.hostname:
+                connection_sources += f" {token_origin.scheme}://{token_origin.netloc}"
+            return FileResponse(web_dist / "index.html", headers={
+                "Cache-Control": "no-cache", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+                f"form-action 'self'; connect-src {connection_sources}",
+            })
 
-    datasource = get_datasource_config(data_source_id)
-    data = test_connection(datasource)
-    return success_response(data=data, trace_id=request.state.trace_id)
-
-
-@app.post("/datasources/{data_source_id}/schema/refresh")
-async def datasource_schema_refresh(data_source_id: str, request: Request):
-    from app.services.schema_cache_service import refresh_schema_cache
-
-    data = refresh_schema_cache(data_source_id)
-    return success_response(data=data, trace_id=request.state.trace_id)
-
-
-@app.get("/datasources/{data_source_id}/semantic-config/schema")
-async def datasource_semantic_config_schema(data_source_id: str, request: Request):
-    from app.services.semantic_config_service import get_semantic_config_schema
-
-    data = get_semantic_config_schema(data_source_id)
-    return success_response(data=data, trace_id=request.state.trace_id)
-
-
-@app.post("/datasources/{data_source_id}/semantic-config")
-async def datasource_semantic_config_save(data_source_id: str, payload: dict, request: Request):
-    from app.models.contracts import SemanticConfigSaveRequest
-    from app.services.semantic_config_service import save_semantic_config
-
-    model = SemanticConfigSaveRequest.model_validate(payload)
-    data = save_semantic_config(data_source_id, model.tables, model.fields)
-    return success_response(data=data, trace_id=request.state.trace_id)
-
-
-@app.post("/query")
-async def query(payload: dict, request: Request):
-    from app.models.contracts import QueryRequest
-    from app.services.query_service import execute_query
-
-    model = QueryRequest.model_validate(payload)
-    data = execute_query(model, trace_id=request.state.trace_id)
-    return success_response(data=data, trace_id=request.state.trace_id)
-
-
-@app.post("/query/explain")
-async def query_explain(payload: dict, request: Request):
-    from app.models.contracts import QueryExplainRequest
-    from app.services.query_service import explain_query
-
-    model = QueryExplainRequest.model_validate(payload)
-    data = explain_query(model, trace_id=request.state.trace_id)
-    return success_response(data=data, trace_id=request.state.trace_id)
+        app.mount("/assets", StaticFiles(directory=web_dist / "assets"), name="frontend-assets")
+    return app
