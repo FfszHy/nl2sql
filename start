@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+
+if [ "${1:-}" = "--config-help" ]; then
+    config_python=${NL2SQL_BOOTSTRAP_PYTHON:-python3}
+    if [ -x .venv/bin/python ]; then
+        config_python=.venv/bin/python
+    fi
+    exec "$config_python" -m app.setup_config
+fi
+
+if ! command -v node >/dev/null 2>&1 || ! node -e '
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1);
+'; then
+    printf '%s\n' '请安装 Node.js 22.12 或更高版本，并确认终端中的 node 指向该版本，然后重试 ./start。' >&2
+    exit 1
+fi
+
+if ! command -v npm >/dev/null 2>&1; then
+    printf '%s\n' '找不到 npm。请安装包含 npm 的 Node.js，然后重试 ./start。' >&2
+    exit 1
+fi
+
+venv_python=.venv/bin/python
+if [ ! -x "$venv_python" ]; then
+    bootstrap_python=${NL2SQL_BOOTSTRAP_PYTHON:-python3}
+    if ! "$bootstrap_python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+        printf '%s\n' '请安装 Python 3.11 或更高版本，然后重试 ./start。已有新版本时可运行 NL2SQL_BOOTSTRAP_PYTHON=python3.11 ./start。' >&2
+        exit 1
+    fi
+    if ! "$bootstrap_python" -m venv .venv; then
+        printf '%s\n' '无法创建 Python 环境 .venv。请确认 Python 包含 venv 和 pip，且当前目录可写。' >&2
+        exit 1
+    fi
+elif ! "$venv_python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    printf '%s\n' '现有 .venv 的 Python 版本低于 3.11。请移开旧的 .venv，再用 Python 3.11 或更新版本运行 ./start。' >&2
+    exit 1
+fi
+
+if ! "$venv_python" -c 'import app.admin, app.db.onboarding, app.main' >/dev/null 2>&1; then
+    printf '%s\n' '首次运行正在安装 Python 依赖。'
+    if ! "$venv_python" -m pip install --disable-pip-version-check -e .; then
+        printf '%s\n' 'Python 依赖安装失败。请检查上方错误和软件包源连接，修正后重试 ./start。' >&2
+        exit 1
+    fi
+fi
+
+exec "$venv_python" -m app.setup_wizard "$@"

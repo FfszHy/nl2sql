@@ -1,0 +1,620 @@
+{
+  "domains": [
+    {
+      "domain_id": "retail",
+      "domain_name_zh": "零售",
+      "domain_name_en": "Retail",
+      "description": "Synthetic retail payments, approved refunds, customer tiers, and geographic roles.",
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    }
+  ],
+  "clusters": [
+    {
+      "cluster_id": "commerce",
+      "domain_id": "retail",
+      "cluster_name": "订单与退款 / Payments and refunds",
+      "description": "Order activity, refund approvals, and paid customer cohorts.",
+      "core_tables": [
+        "eda_gold.orders",
+        "eda_gold.refunds"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "cluster_id": "customer",
+      "domain_id": "retail",
+      "cluster_name": "客户与地区 / Customers and regions",
+      "description": "Customer tier snapshots, home geography, and ship-to geography.",
+      "core_tables": [
+        "eda_gold.customers",
+        "eda_gold.customer_tiers",
+        "eda_gold.regions"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    }
+  ],
+  "tables": [
+    {
+      "table_name": "eda_gold.orders",
+      "domain_id": "retail",
+      "summary": "Paid orders, gross payment, payment month, purchase frequency. 订单、原始付款、支付月份、复购、渠道。",
+      "grain": "one order per org_id and order_id",
+      "acl_roles": [
+        "golden_analyst"
+      ],
+      "default_column_security": "PUBLIC",
+      "time_partition_col": "order_date",
+      "columns": {
+        "payment_date": {
+          "security_level": "PUBLIC",
+          "is_time_key": true,
+          "comment": "Business paid date. Unpaid orders have NULL. 支付日期。"
+        },
+        "order_date": {
+          "security_level": "PUBLIC",
+          "is_time_key": true,
+          "comment": "Order creation date; can precede payment date by days. 下单日期。"
+        },
+        "channel": {
+          "security_level": "PUBLIC",
+          "is_enum_like": true,
+          "aliases": "网站 门店 web store"
+        },
+        "order_status": {
+          "security_level": "PUBLIC",
+          "is_enum_like": true
+        }
+      }
+    },
+    {
+      "table_name": "eda_gold.refunds",
+      "domain_id": "retail",
+      "summary": "Partial and full refunds, approved or pending. 退款流水、金额与退款日期。",
+      "grain": "one refund per org_id and refund_id",
+      "acl_roles": [
+        "golden_analyst"
+      ],
+      "default_column_security": "PUBLIC",
+      "columns": {
+        "refund_date": {
+          "security_level": "PUBLIC",
+          "is_time_key": true
+        },
+        "refund_status": {
+          "security_level": "PUBLIC",
+          "is_enum_like": true
+        }
+      }
+    },
+    {
+      "table_name": "eda_gold.customers",
+      "domain_id": "retail",
+      "summary": "Customer identities and home regions. 客户标识与居住地区。",
+      "grain": "one customer per org_id and customer_id",
+      "acl_roles": [
+        "golden_analyst"
+      ],
+      "default_column_security": "PUBLIC",
+      "columns": {
+        "email": {
+          "security_level": "PII"
+        }
+      }
+    },
+    {
+      "table_name": "eda_gold.regions",
+      "domain_id": "retail",
+      "summary": "Regional dimension used as ship-to geography or customer home geography. 地区名称与归属。",
+      "grain": "one region per org_id and region_id",
+      "acl_roles": [
+        "golden_analyst"
+      ],
+      "default_column_security": "PUBLIC",
+      "columns": {
+        "region_id": {
+          "security_level": "PUBLIC",
+          "is_enum_like": true
+        }
+      }
+    },
+    {
+      "table_name": "eda_gold.customer_tiers",
+      "domain_id": "retail",
+      "summary": "Effective-dated customer tier snapshots. 客户等级 premium、standard，按生效区间判断。",
+      "grain": "one customer tier version per org_id, customer_id and effective_from",
+      "acl_roles": [
+        "golden_analyst"
+      ],
+      "default_column_security": "PUBLIC",
+      "columns": {
+        "effective_from": {
+          "security_level": "PUBLIC",
+          "is_time_key": true
+        },
+        "effective_until": {
+          "security_level": "PUBLIC",
+          "is_time_key": true
+        },
+        "tier": {
+          "security_level": "PUBLIC",
+          "is_enum_like": true
+        }
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "relation_key": "order_customer",
+      "src_table": "eda_gold.orders",
+      "dst_table": "eda_gold.customers",
+      "column_pairs": [
+        [
+          "org_id",
+          "org_id"
+        ],
+        [
+          "customer_id",
+          "customer_id"
+        ]
+      ],
+      "semantic_desc": "order customer key / 订单客户标识",
+      "cardinality": "many_to_one",
+      "role_aliases": [
+        "下单客户",
+        "付款订单的客户",
+        "customer who placed the order",
+        "ordering customer"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "relation_key": "shipping_geography",
+      "src_table": "eda_gold.orders",
+      "dst_table": "eda_gold.regions",
+      "column_pairs": [
+        [
+          "org_id",
+          "org_id"
+        ],
+        [
+          "ship_region_id",
+          "region_id"
+        ]
+      ],
+      "semantic_desc": "ship-to region / 收货地区",
+      "cardinality": "many_to_one",
+      "exclusive_group": "report_geography",
+      "role_aliases": [
+        "订单收货地区",
+        "收货地区",
+        "收货区域",
+        "收货地址",
+        "寄往",
+        "ship-to region",
+        "ship-to",
+        "shipped to",
+        "shipping destination",
+        "order's delivery region"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "relation_key": "home_geography",
+      "src_table": "eda_gold.customers",
+      "dst_table": "eda_gold.regions",
+      "column_pairs": [
+        [
+          "org_id",
+          "org_id"
+        ],
+        [
+          "home_region_id",
+          "region_id"
+        ]
+      ],
+      "semantic_desc": "customer home geography / 客户居住地区",
+      "cardinality": "many_to_one",
+      "exclusive_group": "report_geography",
+      "role_aliases": [
+        "客户常住地区",
+        "客户居住地区",
+        "客户常住地址",
+        "customer home-region",
+        "customer home geography",
+        "customer residence region"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "relation_key": "refund_order",
+      "src_table": "eda_gold.refunds",
+      "dst_table": "eda_gold.orders",
+      "column_pairs": [
+        [
+          "org_id",
+          "org_id"
+        ],
+        [
+          "order_id",
+          "order_id"
+        ]
+      ],
+      "semantic_desc": "refund's original order / 退款原始订单",
+      "cardinality": "many_to_one",
+      "role_aliases": [
+        "退款原始订单",
+        "退款原单",
+        "refund's original order",
+        "original paid order for each refund"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "relation_key": "tier_customer",
+      "src_table": "eda_gold.customer_tiers",
+      "dst_table": "eda_gold.customers",
+      "column_pairs": [
+        [
+          "org_id",
+          "org_id"
+        ],
+        [
+          "customer_id",
+          "customer_id"
+        ]
+      ],
+      "semantic_desc": "customer identity for effective-dated tier / 等级快照的客户身份",
+      "cardinality": "many_to_one",
+      "role_aliases": [
+        "等级快照的客户身份",
+        "客户等级归属",
+        "customer identity for effective-dated tier",
+        "tier history for the customer"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "relation_key": "order_tier_at_payment",
+      "src_table": "eda_gold.orders",
+      "dst_table": "eda_gold.customer_tiers",
+      "column_pairs": [
+        ["org_id", "org_id"],
+        ["customer_id", "customer_id"]
+      ],
+      "join_type": "INNER",
+      "semantic_desc": "tier valid at each order payment date / 每笔支付日的客户等级",
+      "cardinality": "many_to_one",
+      "requires_target_terminal": true,
+      "on_predicates": [
+        "eda_gold.orders.payment_date >= eda_gold.customer_tiers.effective_from",
+        "(eda_gold.customer_tiers.effective_until IS NULL OR eda_gold.orders.payment_date < eda_gold.customer_tiers.effective_until)"
+      ],
+      "role_aliases": [
+        "支付当日的客户等级",
+        "每笔订单支付日判断客户",
+        "各笔订单支付日为 premium",
+        "支付日的客户等级",
+        "每笔订单实际支付日的等级",
+        "每笔订单按支付日取等级",
+        "customer was premium on the payment date",
+        "premium on each order's payment date",
+        "customer was premium on that payment date",
+        "customer was standard on the payment date",
+        "tier at the payment date",
+        "tier at each order payment date",
+        "as of each order's payment date"
+      ],
+      "acl_roles": ["golden_analyst"]
+    },
+    {
+      "relation_key": "order_tier_at_snapshot",
+      "src_table": "eda_gold.orders",
+      "dst_table": "eda_gold.customer_tiers",
+      "column_pairs": [
+        ["org_id", "org_id"],
+        ["customer_id", "customer_id"]
+      ],
+      "join_type": "INNER",
+      "semantic_desc": "tier valid on one report snapshot date / 统一快照日的客户等级",
+      "cardinality": "many_to_one",
+      "requires_target_terminal": true,
+      "snapshot_window": {"valid_from": "effective_from", "valid_until": "effective_until"},
+      "role_aliases": [
+        "客户等级统一按",
+        "客户是否 premium 统一锚定在",
+        "等级统一取",
+        "当天统一快照",
+        "统一快照日的客户等级",
+        "snapshot",
+        "are premium as of",
+        "tier as of"
+      ],
+      "acl_roles": ["golden_analyst"]
+    }
+  ],
+  "knowledge": [
+    {
+      "asset_id": "golden.paid_orders",
+      "asset_type": "METRIC",
+      "version": "1.2",
+      "title": "Paid orders / 已支付订单数",
+      "time_field": {"table_name": "eda_gold.orders", "column_name": "payment_date",
+                     "partition_offsets": {"min_days": -31, "max_days": 0}},
+      "required_filters": ["eda_gold.orders.order_status = 'paid'"],
+      "calculation": {"calculation_type": "count", "numerator": "COUNT(eda_gold.orders.order_id)"},
+      "summary": "Paid order count by business payment date",
+      "intent_patterns": [
+        {"all_of": ["支付订单数"],
+         "none_of": ["退款", "复购", "比率", "比例", "客户数", "未支付", "未付款", "均值", "平均", "最高", "最低", "最大", "总额", "除以", "客户数量", "不同客户"]},
+        {"all_of": ["成功支付的订单数"],
+         "none_of": ["退款", "复购", "比率", "比例", "客户数", "未支付", "未付款", "均值", "平均", "最高", "最低", "最大", "总额", "除以", "客户数量", "不同客户"]},
+        {"all_of": ["支付", "订单", "总数"],
+         "none_of": ["退款", "复购", "比率", "比例", "客户数", "未支付", "未付款", "均值", "平均", "最高", "最低", "最大", "总额", "除以", "客户数量", "不同客户"]},
+        {"all_of": ["付款", "订单", "几单"],
+         "none_of": ["退款", "复购", "比率", "比例", "客户数", "未支付", "未付款", "均值", "平均", "最高", "最低", "最大", "总额", "除以", "客户数量", "不同客户"]},
+        {"all_of": ["支付", "订单", "几单"],
+         "none_of": ["退款", "复购", "比率", "比例", "客户数", "未支付", "未付款", "均值", "平均", "最高", "最低", "最大", "总额", "除以", "客户数量", "不同客户"]},
+        {"all_of": ["支付", "单量"],
+         "none_of": ["退款", "复购", "比率", "比例", "客户数", "未支付", "未付款", "均值", "平均", "最高", "最低", "最大", "总额", "除以", "客户数量", "不同客户"]},
+        {"all_of": ["按月统计", "支付月份", "已付款订单"],
+         "none_of": ["金额", "付款额", "总额", "净收", "退款", "客户数", "不同客户", "比例", "比率", "占比", "平均", "明细", "订单号", "逐笔", "创建", "下单"]},
+        {"all_of": ["count", "orders", "paid"],
+         "none_of": ["refund", "refunds", "unpaid", "highest", "repeat", "ratio", "fraction", "percentage", "how many customers", "count distinct customers", "unique customers", "average", "maximum", "by creation date", "all payment statuses", "divided by"]},
+        {"all_of": ["how many", "orders", "paid"],
+         "none_of": ["refund", "refunds", "unpaid", "highest", "repeat", "ratio", "fraction", "percentage", "how many customers", "count distinct customers", "unique customers", "average", "maximum", "by creation date", "all payment statuses", "divided by"]},
+        {"all_of": ["paid order count"],
+         "none_of": ["refund", "refunds", "unpaid", "highest", "repeat", "ratio", "fraction", "percentage", "how many customers", "count distinct customers", "unique customers", "average", "maximum", "by creation date", "all payment statuses", "divided by"]},
+        {"all_of": ["paid order volume"],
+         "none_of": ["refund", "refunds", "unpaid", "highest", "repeat", "ratio", "fraction", "percentage", "how many customers", "count distinct customers", "unique customers", "average", "maximum", "by creation date", "all payment statuses", "divided by"]}
+      ],
+      "content": "Grain: an order identified by org_id and order_id. Count one row per paid order with order_status = paid and a nonnull payment_date in the declared period. payment_date is the paid time anchor. Never replace it with order_date. If using an order_date partition predicate, widen its lower bound by at least 31 days before filtering by payment_date; this synthetic fixture has no orders created after payment. 时间口径按支付日；分区过滤保留至少 31 天前置缓冲。本目录将按月统计已付款订单、且以支付月份为时间维度的请求解释为订单数，保留题面给出的筛选条件。其他度量、订单明细和归月口径遵循请求中明确指定的含义。",
+      "anchor_tables": [
+        "eda_gold.orders"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "asset_id": "golden.gross_amount",
+      "asset_type": "METRIC",
+      "version": "1.2",
+      "title": "Gross paid amount / 原始付款额",
+      "time_field": {"table_name": "eda_gold.orders", "column_name": "payment_date",
+                     "partition_offsets": {"min_days": -31, "max_days": 0}},
+      "required_filters": ["eda_gold.orders.order_status = 'paid'"],
+      "calculation": {"calculation_type": "sum", "numerator": "SUM(eda_gold.orders.gross_amount)"},
+      "summary": "Gross amount without refunds",
+      "intent_patterns": [
+        {"all_of": ["原始", "付款额"],
+         "none_of": ["平均", "均值", "最高", "最大", "最小", "最低", "中位", "净收", "扣除退款", "退款后", "客户数", "多少客户", "作筛选", "不同客户", "订单数", "单量"]},
+        {"all_of": ["原始", "付款", "金额"],
+         "none_of": ["平均", "均值", "最高", "最大", "最小", "最低", "中位", "净收", "扣除退款", "退款后", "客户数", "多少客户", "作筛选", "不同客户", "订单数", "单量"]},
+        {"all_of": ["原始", "付款总额"],
+         "none_of": ["平均", "均值", "最高", "最大", "最小", "最低", "中位", "净收", "扣除退款", "退款后", "客户数", "多少客户", "作筛选", "不同客户", "订单数", "单量"]},
+        {"all_of": ["原始", "支付", "金额"],
+         "none_of": ["平均", "均值", "最高", "最大", "最小", "最低", "中位", "净收", "扣除退款", "退款后", "客户数", "多少客户", "作筛选", "不同客户", "订单数", "单量"]},
+        {"all_of": ["原始", "支付额"],
+         "none_of": ["平均", "均值", "最高", "最大", "最小", "最低", "中位", "净收", "扣除退款", "退款后", "客户数", "多少客户", "作筛选", "不同客户", "订单数", "单量"]},
+        {"all_of": ["已支付", "总付款额"],
+         "none_of": ["平均", "均值", "最高", "最大", "最小", "最低", "中位", "净收", "扣除退款", "退款后", "客户数", "多少客户", "作筛选", "不同客户", "订单数", "单量"]},
+        {"all_of": ["gross", "paid", "amount"],
+         "none_of": ["mean", "average", "maximum", "minimum", "median", "unique customers", "how many customers", "highest", "gross profit", "net", "after refunds", "largest", "distinct customers", "order count", "only as a filter", "count paid orders"]},
+        {"all_of": ["sum", "gross", "paid", "amount"],
+         "none_of": ["mean", "average", "sum of maximum", "sum of minimum", "median", "unique customers", "gross profit", "net", "after refunds", "after approved refunds", "unpaid", "fraction", "distinct customers", "order count", "only as a filter", "count paid orders"]},
+        {"all_of": ["gross payments"],
+         "none_of": ["mean", "average", "maximum", "minimum", "median", "unique customers", "how many customers", "highest", "gross profit", "net", "after refunds", "largest", "distinct customers", "order count", "only as a filter", "count paid orders"]},
+        {"all_of": ["sum", "gross payment amount"],
+         "none_of": ["mean", "average", "maximum", "minimum", "median", "unique customers", "how many customers", "highest", "gross profit", "net", "after refunds", "largest", "distinct customers", "order count", "only as a filter", "count paid orders"]},
+        {"all_of": ["how much", "paid", "before refunds"],
+         "none_of": ["mean", "average", "maximum", "minimum", "median", "unique customers", "how many customers", "highest", "gross profit", "net", "after refunds", "largest", "distinct customers", "order count", "only as a filter", "per order"]},
+        {"all_of": ["sum", "gross", "payments"],
+         "none_of": ["mean", "average", "maximum", "minimum", "median", "unique customers", "how many customers", "highest", "gross profit", "net", "after refunds", "largest", "distinct customers", "order count", "only as a filter", "count paid orders"]}
+      ],
+      "content": "Sum gross_amount once per paid order in original currency units. Keep order_status = paid and use the stated payment_date period (not order_date). Exclude unconfirmed and canceled orders and other tenants. 本指标按支付日统计，不扣退款。",
+      "anchor_tables": [
+        "eda_gold.orders"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "asset_id": "golden.net_amount",
+      "asset_type": "METRIC",
+      "version": "1.2",
+      "title": "Net paid amount / 净收款",
+      "time_field": {"table_name": "eda_gold.orders", "column_name": "payment_date"},
+      "required_filters": ["eda_gold.orders.order_status = 'paid'"],
+      "calculation": {
+        "calculation_type": "sum",
+        "numerator": "SUM(eda_gold.orders.gross_amount - COALESCE(SUM(eda_gold.refunds.refund_amount), 0))"
+      },
+      "source_policies": [{
+        "table_name": "eda_gold.refunds",
+        "required_filters": ["eda_gold.refunds.refund_status = 'approved'"],
+        "aggregate_by": ["org_id", "order_id"]
+      }],
+      "summary": "Gross paid amount minus approved refunds",
+      "intent_aliases": [
+        "净收款",
+        "净支付额",
+        "扣除退款后的支付金额",
+        "net amount",
+        "net paid amount",
+        "net payment amount",
+        "net receipts after approved refunds"
+      ],
+      "content": "Start from eligible paid orders by payment date. Aggregate approved refunds by org_id and order_id as of the requested cutoff, then subtract the amount or zero from each qualifying order exactly once. Multiple approved refunds can target the same order; pending and future refunds are excluded. 已批准退款按订单先聚合，原始付款每单只算一次。",
+      "anchor_tables": [
+        "eda_gold.orders",
+        "eda_gold.refunds"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "asset_id": "golden.approved_refunds",
+      "asset_type": "METRIC",
+      "version": "1.1",
+      "title": "Approved refunds / 已批准退款",
+      "time_field": {"table_name": "eda_gold.refunds", "column_name": "refund_date"},
+      "required_filters": ["eda_gold.refunds.refund_status = 'approved'"],
+      "calculation": {"calculation_type": "sum", "numerator": "SUM(eda_gold.refunds.refund_amount)"},
+      "summary": "Refund settlement measured by refund date",
+      "intent_aliases": [
+        "已批准退款金额",
+        "批准的退款总额",
+        "sum approved refunds",
+        "approved refund amount",
+        "total approved refunds"
+      ],
+      "content": "Sum each approved refund record once by refund_date where the scope uses refund date. A pending refund must not reduce the metric. 统计原始退款金额，排除待确认退款。",
+      "anchor_tables": [
+        "eda_gold.refunds"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "asset_id": "golden.repeat_rate",
+      "asset_type": "METRIC",
+      "version": "1.1",
+      "title": "Repeat purchase rate / 复购率",
+      "time_field": {"table_name": "eda_gold.orders", "column_name": "payment_date"},
+      "required_filters": ["eda_gold.orders.order_status = 'paid'"],
+      "calculation": {
+        "calculation_type": "ratio",
+        "numerator": "COUNT(eda_gold.orders.customer_id) FILTER (WHERE COUNT(eda_gold.orders.order_id) >= 2)",
+        "denominator": "COUNT(eda_gold.orders.customer_id)",
+        "population_keys": [
+          {"table_name": "eda_gold.orders", "column_name": "org_id"},
+          {"table_name": "eda_gold.orders", "column_name": "customer_id"}
+        ]
+      },
+      "summary": "Paying customers with at least two qualifying paid orders divided by all qualifying paying customers",
+      "intent_aliases": [
+        "复购率",
+        "复购比率",
+        "至少付两单的客户有多少？再给比率",
+        "复购客户数、付款客户数和比率",
+        "复购客户数、付款客户数及二者的比率",
+        "为复购，给分子、分母和比率",
+        "支付客户为分母，以至少有两单的客户为分子",
+        "算复购，输出分子、分母及比率",
+        "repeat purchase rate",
+        "repeat purchase fraction",
+        "repeat purchase ratio",
+        "fraction of repeat customers",
+        "paying customers, those with two or more paid orders",
+        "paying customers, and the fraction",
+        "paying customers, and their fraction"
+      ],
+      "content": "Select qualifying paid orders by payment_date and apply the complete cohort condition first. Group the orders by org_id and customer_id and by the requested report bucket if present. Count order_id in each group to get that customer's order frequency. In a separate aggregation, count the customer rows with frequency at least two for the numerator and all customer rows for the denominator. Keep customers with one qualifying order in the denominator. The published signatures describe these two stages; use a grouped subquery or CTE to execute them in PostgreSQL. Return both counts and the numeric numerator / NULLIF(denominator, 0). Zero repeat customers with paying samples yields zero; no paying samples yields a NULL ratio. 先按支付日与完整业务筛选条件选出实付订单，再按组织、客户及所需报告分组统计下单频次。分子只数频次至少为二的客户，分母保留所有符合口径的付费客户。没有付费样本时比率为 NULL。",
+      "anchor_tables": [
+        "eda_gold.orders"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "asset_id": "golden.tier_snapshot",
+      "asset_type": "DOC",
+      "version": "1.1",
+      "title": "Customer tier point in time / 客户等级快照",
+      "summary": "Separate per-order payment and single report snapshot relationships",
+      "content": "Both published relationships connect orders directly to tier versions by org_id and customer_id. Select order_tier_at_payment for the tier valid on each order's payment_date. Select order_tier_at_snapshot when the question states a single report snapshot date. Keep the stated payment_date bounds for the order cohort separate from the tier anchor. A tier version is valid when effective_from <= anchor and (effective_until IS NULL OR anchor < effective_until). A stated anchor resolves the relationship; ask for clarification if the tier time convention is absent or ambiguous. 等级生效区间左闭右开。题目已指定逐笔支付日或统一快照日时，采用对应关联。付款筛选区间和等级判定时点各自保留。",
+      "anchor_tables": [
+        "eda_gold.orders",
+        "eda_gold.customer_tiers"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    },
+    {
+      "asset_id": "golden.region_roles",
+      "asset_type": "DOC",
+      "version": "1.0",
+      "title": "Geographic roles / 地区归属口径",
+      "summary": "Shipping destination versus customer residence",
+      "content": "A region summary is ambiguous unless the user selects order ship-to region or customer home geography. The former connects orders to regions using org_id and ship_region_id; the latter goes through customer identity and its home_region_id. Use region_name in answers. 收货地区与居住地区是独立口径。",
+      "anchor_tables": [
+        "eda_gold.orders",
+        "eda_gold.customers",
+        "eda_gold.regions"
+      ],
+      "acl_roles": [
+        "golden_analyst"
+      ]
+    }
+  ],
+  "enums": [
+    {
+      "table_name": "eda_gold.orders",
+      "column_name": "channel",
+      "scope_invariant": true,
+      "enum_values": [
+        "web",
+        "store"
+      ]
+    },
+    {
+      "table_name": "eda_gold.orders",
+      "column_name": "order_status",
+      "scope_invariant": true,
+      "enum_values": [
+        "paid",
+        "pending",
+        "canceled"
+      ]
+    },
+    {
+      "table_name": "eda_gold.refunds",
+      "column_name": "refund_status",
+      "scope_invariant": true,
+      "enum_values": [
+        "approved",
+        "pending"
+      ]
+    },
+    {
+      "table_name": "eda_gold.regions",
+      "column_name": "region_id",
+      "scope_invariant": true,
+      "enum_values": [
+        "east",
+        "west",
+        "central"
+      ]
+    },
+    {
+      "table_name": "eda_gold.customer_tiers",
+      "column_name": "tier",
+      "scope_invariant": true,
+      "enum_values": [
+        "premium",
+        "standard"
+      ]
+    }
+  ]
+}

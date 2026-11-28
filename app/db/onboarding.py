@@ -1,6 +1,7 @@
 """Build and atomically publish a catalog from PostgreSQL and approved business metadata."""
 
 import argparse
+import hashlib
 import asyncio
 import json
 import unicodedata
@@ -227,6 +228,8 @@ class CertifiedEnum(_ManifestEntry):
 
 
 class CatalogManifest(_ManifestEntry):
+    # Existing manifests may include this digest from an earlier setup version.
+    source_markdown_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     domains: list[Domain] = Field(min_length=1)
     tables: list[DeclaredTable] = Field(min_length=1)
     clusters: list[SubjectCluster] = Field(default_factory=list)
@@ -237,6 +240,7 @@ class CatalogManifest(_ManifestEntry):
 
 class OnboardingSettings(EmbeddingSettings):
     metadata_dsn: SecretStr
+    migration_dsn: SecretStr | None = None
     business_dsn: SecretStr | None = None
     catalog_business_dsn: SecretStr | None = None
 
@@ -653,16 +657,32 @@ async def _insert(connection, table: str, rows: list[dict]) -> None:
         await connection.execute(statement, rows[start : start + 500])
 
 
+def catalog_fingerprint(rows: dict[str, list[dict]]) -> str:
+    # A changed row estimate alone does not require a new business catalog.
+    content = {
+        table: [{key: value for key, value in row.items() if key != "estimated_rows"} for row in records]
+        for table, records in rows.items()
+    }
+    encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
 async def refresh_catalog(
     metadata: AsyncEngine, business: AsyncEngine, manifest: CatalogManifest, embedder: TextEmbedder | None,
+    *, expected_generation: int | None = None, expected_fingerprint: str | None = None,
 ) -> dict[str, int]:
-    async with metadata.connect() as connection:
-        generation = (await connection.execute(text(
-            "SELECT generation FROM public.meta_catalog_revision WHERE singleton",
-        ))).scalar_one()
+    generation = expected_generation
+    if generation is None:
+        async with metadata.connect() as connection:
+            generation = (await connection.execute(text(
+                "SELECT generation FROM public.meta_catalog_revision WHERE singleton",
+            ))).scalar_one()
     declared = [canonical_table_name(table.table_name) for table in manifest.tables]
     tables, columns, relationships = await _inspect_business(business, declared)
     rows = _catalog_rows(manifest, tables, columns, relationships)
+    fingerprint = catalog_fingerprint(rows)
+    if expected_fingerprint is not None and fingerprint != expected_fingerprint:
+        raise RuntimeError("业务库结构在确认后发生变化，请重新运行接入命令并核对目录。")
     await _enrich(rows, embedder)
 
     async with metadata.begin() as connection:
@@ -670,13 +690,14 @@ async def refresh_catalog(
         changed = await connection.execute(text("""
             UPDATE public.meta_catalog_revision
             SET generation = generation + 1, refreshed_at = now(), embedding_model = :embedding_model,
-                embedding_fingerprint = :embedding_fingerprint
+                embedding_fingerprint = :embedding_fingerprint, catalog_fingerprint = :catalog_fingerprint
             WHERE singleton AND generation = :generation
             RETURNING generation
         """), {
             "generation": generation,
             "embedding_model": embedder.model if embedder else None,
             "embedding_fingerprint": embedder.fingerprint if embedder else None,
+            "catalog_fingerprint": fingerprint,
         })
         if changed.scalar_one_or_none() is None:
             raise RuntimeError("Another catalog refresh published first; re-read and try again")
@@ -695,7 +716,7 @@ async def _run(path: Path, lexical_only: bool) -> None:
         raise ValueError("Configure EDA_CATALOG_BUSINESS_DSN or EDA_BUSINESS_DSN")
     if not lexical_only and not settings.has_embeddings:
         raise ValueError("Configure the embedding provider or explicitly publish with --lexical-only")
-    metadata = create_metadata_engine(settings.metadata_dsn.get_secret_value())
+    metadata = create_metadata_engine((settings.migration_dsn or settings.metadata_dsn).get_secret_value())
     business = create_metadata_engine(business_dsn.get_secret_value())
     embedder = None
     try:
