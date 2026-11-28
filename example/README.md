@@ -4,7 +4,7 @@
 
 - [setup.sql](setup.sql) 建表、导入合成数据并配置业务只读角色和行级安全策略。
 - [catalog.json](catalog.json) 定义表和字段的业务含义、关联路径、指标口径及可访问角色。
-- [.env.enterprise.example](.env.enterprise.example) 提供演示连接和身份服务的配置占位值。全部可用字段见[项目根目录模板](../.env.enterprise.example)。
+- [.env.enterprise.example](.env.enterprise.example) 逐项说明怎么填数据库、身份服务、对话和向量配置，预填黄金评测的公开模型参数。接入自有业务时也可用[项目根目录的通用模板](../.env.enterprise.example)。
 
 ## 1. 准备演示数据库
 
@@ -28,13 +28,17 @@ cp -n example/.env.enterprise.example .env.enterprise
 
 1. 将业务连接字符串中的 `YOUR_EXAMPLE_LOGIN_PASSWORD` 换成刚设置的密码。元数据和检查点连接填演示库管理员的密码。密码在连接 URI 中含 `@`、`#` 等特殊字符时需要 URL 编码。这个专用演示库可以共用地址。正式接入时分别配置低权限运行账号和迁移账号。
 2. 根据自己的身份服务填写 `EDA_OIDC_*`，并给测试用户分配顶层声明 `roles: ["golden_analyst"]`、`allowed_org_ids: ["north"]`。通过该身份服务登录，获取用户的访问令牌。业务角色 `golden_analyst` 对应目录权限，数据库执行角色 `example_agent_ro` 负责执行只读查询。
-3. 填入自己的对话模型地址、模型 ID 和 API Key。`EDA_DATA_KEY` 可先留空，在启动提示中输入「新建密钥」。模板默认启用词法检索。要使用混合检索，再按根目录模板配置向量服务。
+3. **填对话模型密钥。** 模板已填评测用的 ChatECNU 地址、`ecnu-max`、关闭思考和 95 秒的单次响应读取超时。登录 ChatECNU，在头像菜单的「我的令牌」获取 API Key，填入 `EDA_CHAT_API_KEY`。如果使用其他支持工具调用的 OpenAI 兼容服务，同时替换 `EDA_CHAT_BASE_URL`、`EDA_CHAT_MODEL` 和 `EDA_CHAT_API_KEY`，并按服务支持情况填写思考开关。 [ChatECNU 授权方式](https://developer.ecnu.edu.cn/vitepress/llm/authorization.html) · [首次调用](https://developer.ecnu.edu.cn/vitepress/llm/index.html)
+4. **填向量模型密钥。** 示例默认走混合检索。模板预填评测使用的百炼北京地域地址和 `text-embedding-v4`，每批 10 条，沿用默认 1024 维。到百炼控制台创建对应地域和工作空间的 API Key，填入 `EDA_EMBEDDING_API_KEY`。若控制台给出不同地域或工作空间专属地址，把 `EDA_EMBEDDING_BASE_URL` 一起改成该地址的 OpenAI 兼容根路径。 [百炼 API Key 指南](https://help.aliyun.com/zh/model-studio/get-api-key) · [Embedding 接入文档](https://help.aliyun.com/zh/model-studio/embedding-interfaces-compatible-with-openai)
+5. **生成本地数据加密密钥。** `EDA_DATA_KEY` 可先留空，启动提示出现后输入「新建密钥」。已有部署沿用原密钥。
 
 ## 3. 启动并核对结果
 
 ```bash
 ./start --catalog example/catalog.json
 ```
+
+第一次发布目录时，Agent 会使用向量服务为目录中的可检索字段和知识定义建立索引。向量服务地址、模型和密钥要一起配齐。用同一份配置再次启动时，目录及向量配置一致就会复用已发布的索引。
 
 等待终端显示问数地址。打开 `http://127.0.0.1:8000`，在「连接」中载入访问令牌，再提交下面的问题。
 
